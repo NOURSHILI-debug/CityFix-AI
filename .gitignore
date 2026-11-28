@@ -41,3 +41,7 @@ logs/
 # Operating system files
 .DS_Store
 Thumbs.db
+
+# R3 local test outputs
+results/R3/predictions/
+test*.jpg
