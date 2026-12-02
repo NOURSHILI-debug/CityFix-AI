@@ -84,79 +84,78 @@ La précision obtenue sur la validation est de **64,7 %**. L’objectif de 80 % 
 
 ## 5. Matrice de confusion
 
-La matrice a été générée avec Ultralytics lors de l’évaluation du modèle V2 sur le jeu de test (`split="test"`, `plots=True`).
+Les matrices suivantes ont été générées avec Ultralytics lors de l’évaluation du modèle V2 sur le jeu de test (`split="test"`, `plots=True`).
 
-Placer les fichiers dans :
+### 5.1 Matrice brute
 
-```text
-results/R3/evaluation/
-```
+![Matrice de confusion](../../results/R3/evaluation/confusion_matrix.png)
 
-Fichiers attendus :
-- `confusion_matrix.png`
-- `confusion_matrix_normalized.png`
+La matrice comprend les trois classes ainsi que `background`. Les nombres les plus élevés sont situés sur la diagonale pour les détections des trois classes :
 
-> **À compléter :** insérer les matrices et ajouter leur interprétation après vérification des valeurs. Aucune valeur de confusion n’est supposée ici.
+- `ROAD_CRACK` : 6 490 vraies détections.
+- `POTHOLE` : 1 508 vraies détections.
+- `WASTE` : 538 vraies détections.
 
-## 6. Tests fonctionnels de `classify(photo)`
+Une proportion importante de prédictions est également comptabilisée dans `background`, ce qui confirme que la détection des objets reste difficile dans certaines images.
 
-La fonction charge le modèle V2 et effectue une prédiction sur une image. Elle retourne notamment la classe, la confiance, la boîte englobante, la gravité estimée et le chemin de l’image annotée.
+### 5.2 Matrice normalisée
 
-Six images représentatives ont été testées :
+![Matrice de confusion normalisée](../../results/R3/evaluation/confusion_matrix_normalized.png)
 
-| Image | Résultat observé |
-|---|---|
-| `test1_POTHOLE.jpg` | Des régions ont été détectées, mais le nid-de-poule présent a été classé comme `ROAD_CRACK`. |
-| `test1_ROAD_CRACK.jpg` | `ROAD_CRACK` détecté avec une confiance de 71,37 %. |
-| `test1_WASTE.jpg` | Une détection `WASTE` a été obtenue avec un seuil de confiance réduit. |
-| `test2_POTHOLE.jpg` | Des détections `POTHOLE` ont été obtenues. |
-| `test2_ROAD_CRACK.jpg` | `ROAD_CRACK` détecté. |
-| `test2_WASTE.jpg` | Détection faible ; une prédiction `WASTE` a été observée avec un seuil réduit. |
+Sur la matrice normalisée :
 
-Ces tests sont illustratifs et ne remplacent pas l’évaluation statistique sur le jeu de test complet.
+- `ROAD_CRACK` atteint 0,91 sur sa classe réelle.
+- `POTHOLE` atteint 0,95 sur sa classe réelle.
+- `WASTE` atteint 0,72 sur sa classe réelle.
+
+Cette matrice indique que `POTHOLE` est la classe la mieux reconnue dans les prédictions représentées, tandis que `WASTE` reste la plus difficile. Les confusions entre les classes doivent être interprétées avec prudence sur un modèle de détection, car la matrice normalisée inclut aussi les prédictions `background`.
 
 ## 7. Estimation de la gravité
 
-La fonction retourne une gravité estimée : `faible`, `moyenne` ou `élevée`. L’estimation actuelle repose sur la proportion de l’image occupée par la boîte englobante :
+La fonction retourne désormais une gravité conforme au domaine ArcGIS R1 :
 
-| Surface de la boîte par rapport à l’image | Gravité estimée |
-|---|---|
-| Moins de 1 % | Faible |
-| De 1 % à 5 % | Moyenne |
-| Plus de 5 % | Élevée |
+| Valeur | Signification |
+|---:|---|
+| 1 | Faible |
+| 2 | Moyenne |
+| 3 | Élevée |
 
-Cette méthode est une **heuristique basée sur la taille apparente de l’objet**. Elle ne mesure pas directement le danger réel et devra être validée ou améliorée avec des règles métier ou des données annotées pour la gravité.
+L’estimation repose sur la proportion de l’image occupée par la boîte englobante :
 
-## 8. Limites
+| Surface de la boîte par rapport à l’image | Gravité |
+|---|---:|
+| Strictement inférieure à 1 % | 1 |
+| De 1 % à 5 % inclus | 2 |
+| Strictement supérieure à 5 % | 3 |
 
-1. La précision globale sur la validation est de 64,7 %, inférieure à l’objectif de 80 %.
-2. Des confusions peuvent apparaître entre fissures et nids-de-poule.
-3. La classe `WASTE` présente un recall plus faible que les autres classes.
-4. Les performances peuvent varier selon la qualité de l’image, l’éclairage, l’angle de prise de vue et la taille de l’objet.
-5. L’estimation de la gravité repose sur la taille de la boîte et non sur une analyse directe du risque.
-6. Les six tests individuels ne suffisent pas à généraliser les performances.
-7. Les tests fonctionnels ont été réalisés sur des photos locales. Le test de la chaîne complète avec des photos provenant de Survey123 reste à confirmer avec l’équipe.
-
-## 9. Conclusion
-
-Le modèle YOLO11n V2 et la fonction `classify(photo)` constituent un prototype fonctionnel pour détecter les fissures, les nids-de-poule et les déchets.
-
-Sur le jeu de test, le modèle obtient une précision globale de 66,2 % et un mAP@50 de 57,7 %. La classe `POTHOLE` présente les meilleurs résultats, tandis que `WASTE` nécessite encore des améliorations.
-
-L’objectif de précision de 80 % en validation n’a pas été atteint : la précision mesurée est de 64,7 %. Le prototype peut être présenté comme une première solution d’aide à la détection, avec validation humaine nécessaire et des améliorations à prévoir, notamment pour `WASTE`, la distinction entre fissures et nids-de-poule et l’estimation de la gravité.
+Cette méthode est une **heuristique basée sur la taille apparente de l’objet**. Elle ne mesure pas directement le danger réel, ni la profondeur d’un nid-de-poule ou l’ampleur d’un dépôt. Elle devra être validée par R3/R4 avant utilisation opérationnelle.
 
 ## 10. État des livrables R3
 
 | Livrable | État |
 |---|---|
-| Inventaire des sources et licences | À vérifier dans le dossier documentaire |
+| Inventaire des sources et licences | Réalisé |
 | Dataset à trois classes et splits train/validation/test | Réalisé |
 | Modèle YOLO11n V2 (`best_v2.pt`) | Réalisé |
-| Fonction `classify(photo)` | Réalisée et testée sur des photos locales |
-| Rapport d’évaluation | Présent document, à compléter avec les matrices |
-| Matrice de confusion | Générée sur Kaggle, fichiers à récupérer/ajouter |
-| Jeu de cas de test pour la démonstration | Six images testées |
-| Fourniture de `classify` à R4 pour le pipeline | À confirmer avec R4 |
+| Fonction `classify(photo)` | Réalisée avec sortie compatible R1 |
+| Rapport d’évaluation | Finalisé, à compléter après les tests Survey123 |
+| Matrice de confusion | Finalisée avec les figures disponibles |
+| Jeu de cas de test pour la démonstration | Six images locales testées |
+| Matrice de sortie ArcGIS | `categorie_ia`, `confiance_ia`, `gravite` ajoutés |
+| Test des photos Survey123 | À effectuer avec les vraies pièces jointes R2 |
+| Fourniture de `classify` à R4 | Contrat local préparé ; test bout-en-bout à confirmer avec R4 |
+
+Pour l’intégration, R3 fournit une détection sous la forme suivante :
+
+```json
+{
+  "categorie_ia": "POTHOLE",
+  "confiance_ia": 0.7137,
+  "gravite": 2
+}
+```
+
+Les valeurs autorisées de `categorie_ia` sont `POTHOLE`, `ROAD_CRACK` et `WASTE`. `confiance_ia` est comprise entre 0 et 1. `gravite` vaut 1, 2 ou 3. Aucun autre alias ne doit être écrit directement dans les champs ArcGIS R1.
 
 ---
 

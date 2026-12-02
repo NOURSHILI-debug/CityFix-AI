@@ -1,4 +1,3 @@
-
 from pathlib import Path
 from ultralytics import YOLO
 import cv2
@@ -17,7 +16,9 @@ model = YOLO(str(MODEL_PATH))
 def estimate_severity(x1, y1, x2, y2, image_width, image_height):
     """
     Estime la gravité selon la surface de la bounding box.
-    Cette estimation est une heuristique, pas une mesure réelle.
+
+    Retourne l'échelle ArcGIS R1 : 1 faible, 2 moyenne, 3 élevée.
+    Cette estimation reste une heuristique, pas une mesure réelle.
     """
 
     box_width = max(0, x2 - x1)
@@ -27,16 +28,15 @@ def estimate_severity(x1, y1, x2, y2, image_width, image_height):
     image_area = image_width * image_height
 
     if image_area == 0:
-        return "inconnue"
+        return None
 
     area_ratio = box_area / image_area
 
     if area_ratio < 0.01:
-        return "faible"
-    elif area_ratio <= 0.05:
-        return "moyenne"
-    else:
-        return "élevée"
+        return 1
+    if area_ratio <= 0.05:
+        return 2
+    return 3
 
 
 def classify(photo, confidence_threshold=0.25):
@@ -80,8 +80,11 @@ def classify(photo, confidence_threshold=0.25):
 
             detections.append({
                 "class_id": class_id,
-                "categorie": class_name,
+                "categorie_ia": class_name,
+                "confiance_ia": round(confidence, 4),
                 "gravite": severity,
+                # Aliases rétrocompatibles
+                "categorie": class_name,
                 "confiance": round(confidence, 4),
                 "bbox": {
                     "x1": round(x1, 2),
@@ -121,9 +124,9 @@ if __name__ == "__main__":
 
             for i, detection in enumerate(predictions, start=1):
                 print(f"\nDétection {i}")
-                print("Catégorie :", detection["categorie"])
-                print("Gravité estimée :", detection["gravite"])
-                print("Confiance :", detection["confiance"])
+                print("Catégorie IA :", detection["categorie_ia"])
+                print("Gravité :", detection["gravite"])
+                print("Confiance IA :", detection["confiance_ia"])
                 print("Bounding box :", detection["bbox"])
 
     except Exception as error:
