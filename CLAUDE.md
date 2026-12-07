@@ -1,0 +1,96 @@
+# CityFix-AI: project memory
+
+ArcGIS Online prototype for urban incident reporting in **Ariana Ville + Raoued (Tunisia)**.
+A citizen report with a photo is classified by AI, gets a priority score, and appears on a map and a dashboard.
+Charter: `docs/Charte_CityFix_AI.pdf`. University project (TER IDS).
+
+## Team / roles
+| Role | Who | Scope |
+|---|---|---|
+| R1 | Ines | Data: layers, schema, `quartier` and distance fields |
+| R2 | Sourour | Collection: Survey123 form, Field Maps |
+| R3 | Nesrine | AI: `classify.py`, model, evaluation |
+| R4 | Nour (this branch) | Analysis & pipeline: scoring, hotspots, routing, automation |
+| R5 | Amine | Lead; Web Map & dashboard |
+
+Branch `feature/R4-analysis`, created from `origin/feature/R3-ai-module`.
+**Do NOT modify R3's files**: `classify.py`, `docs/R3/`, `results/R3/training/`, `results/R3/evaluation/`,
+and the dataset scripts (`scripts/merge_datasets.py`, `validate_dataset.py`, `analyze_box_errors.py`,
+`fix_dataset_boxes.py`, `inspect_*.py`).
+Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
+
+## ArcGIS layers
+- **One central editable hosted layer** `signalements_cityfix`, item ID `c152c15341d844808844a03305f969c2`, with photo attachments.
+- `signalements_public` is a **read-only view: never write to it**.
+- Reference layers in the `CityFix` folder, found **by title**: `limites_zone`, `quartiers` (15 polygons),
+  `ecoles`, `hopitaux` (points, with a 3 km margin around the zone).
+
+## Fields of `signalements_cityfix`
+| Field | Type | Owner / notes |
+|---|---|---|
+| `categorie` | POTHOLE / ROAD_CRACK / WASTE | citizen |
+| `description` | Text | citizen |
+| `date_signalement`, `date_resolution` | Date, stored in UTC | |
+| `categorie_ia` | same domain as `categorie` | R3/R4 |
+| `confiance_ia` | Double 0–1 | R3/R4 |
+| `gravite` | Integer 1–3 | citizen |
+| `gravite_ia` | Integer 1–3 | AI. REQUESTED, may not exist yet |
+| `score_priorite` | Double | R4 |
+| `statut` | NOUVEAU / EN_COURS / RESOLU, default NOUVEAU | changed by field agents |
+| `quartier` | Text | R1 |
+| `dist_ecole_m`, `dist_hopital_m` | Double, metres | R1, computed in UTM 32N (EPSG:32632), rounded to 0.1 m |
+| `hotspot` | Integer 0/1 | R4. REQUESTED |
+| `ordre_tournee` | Integer | R4. REQUESTED |
+| `taille_nid_de_poule`, `danger_usagers`, `type_dechets` | conditional citizen fields | citizen |
+
+- Optional (REQUESTED) fields `gravite_ia`, `hotspot`, `ordre_tournee`: code must work when they are missing.
+- R1 fills `quartier` and the distances with her script `jointure_2_2.py --vides` (may later land in `scripts/R1/`).
+- **Open report** = `statut <> 'RESOLU'`.
+- **400 simulated points**: `description` starts with `[SIM]`. In ArcGIS SQL `[SIM]` is a character class,
+  so the filter must be `description LIKE '_SIM] Signalement simule%'`.
+- Charter lists "Graffitis et tags" as a category, but the layer domain is only POTHOLE / ROAD_CRACK / WASTE.
+
+## Config: never hard-code field names
+- `config/fields.yaml` is the single source of field names (logical → real; identical today), status values,
+  SIM filter, item ID, reference layer titles, CRS, hotspot params, `gravity_source`, depot.
+- Load it via `src/config.py`: `from src.config import CONFIG, FIELDS, COLUMNS, get_arcgis_credentials`.
+  Use `FIELDS["statut"]`, never the literal `"statut"`.
+- Credentials: `.env` (template `.env.example`: `ARCGIS_URL`, `ARCGIS_USERNAME`). If `ARCGIS_PASSWORD` is unset,
+  `get_arcgis_credentials()` asks with `getpass`.
+
+## Dates
+- All Python dates are **timezone-aware UTC**. ArcGIS returns dates as **epoch milliseconds in UTC**.
+
+## AI: `classify.py` (R3, do not edit)
+- `classify(photo_path)` returns a **LIST** of detections, possibly **empty**. Each detection is a dict with
+  `categorie_ia`, `confiance_ia`, `gravite`, `bbox` (plus aliases `class_id`, `categorie`, `confiance`:
+  **never write aliases to ArcGIS**). The pipeline must pick one detection per photo.
+- The detection's `gravite` is the **AI** gravity → goes to `gravite_ia` (if the field exists), **never** to the citizen `gravite`.
+- Loads the YOLO model **at import** (slow, needs the weights) and writes an annotated image to
+  `results/R3/predictions/` on each call (git-ignored). Raises `FileNotFoundError` if the photo is missing.
+- Classes: ROAD_CRACK, POTHOLE, WASTE (identical to the layer domain). Test precision ≈ 66 %. The gravity heuristic (box area) is not validated.
+
+## Priority score (charter)
+`score = 100 × (0.40·G + 0.25·P + 0.20·H + 0.15·A)`
+- G = gravite / 3 (citizen `gravite` by default; `gravity_source: citizen | ai | max` in config; AI gravity not validated yet).
+- P = 1 if min(dist_ecole_m, dist_hopital_m) ≤ 200, 0 if ≥ 1000, linear in between.
+- H = hotspot (0/1). A = min(age_days / 30, 1).
+- Hotspots: DBSCAN, `eps_m: 250`, `min_samples: 8`, `window_days: 30` (config).
+- Routing depot: Ariana city hall, approx. lat 36.8625, lon 10.1956 (to confirm). Routing and public portal are droppable if late (charter).
+
+## Rules
+- **Never edit** `statut`, `date_resolution` or citizen fields.
+- **Always back up before writing** to ArcGIS (`data/backups/`, git-ignored).
+- **Never print or log passwords.**
+- Code style: simple Python, comments in French.
+
+## Offline mode
+- `python scripts/make_fake_export.py` → `data/sample/fake_reports.csv` (150 reports), `fake_ecoles.csv`,
+  `fake_hopitaux.csv`, `fake_quartiers.geojson` (versioned, fictitious data).
+- `src.data.preprocessing.load_reports_local(path)` reads a CSV/GeoJSON export → DataFrame with real field names
+  + `objectid`, `lat`, `lon`, UTC dates.
+
+## Environment
+- Windows, Python 3.13, venv in `.venv/`: `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
+- Run from the repo root so `src` and `classify` are importable.
+- Git-ignored: `.env`, `data/processed/`, `data/backups/`, `logs/`, `results/R3/predictions/`, `*.pt`.

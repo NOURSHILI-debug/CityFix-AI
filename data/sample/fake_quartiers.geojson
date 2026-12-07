@@ -1,0 +1,145 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": 1,
+      "properties": {
+        "objectid": 1,
+        "nom": "Ennasr"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              10.15,
+              36.84
+            ],
+            [
+              10.195,
+              36.84
+            ],
+            [
+              10.195,
+              36.88
+            ],
+            [
+              10.15,
+              36.88
+            ],
+            [
+              10.15,
+              36.84
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": 2,
+      "properties": {
+        "objectid": 2,
+        "nom": "Ariana Centre"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              10.195,
+              36.84
+            ],
+            [
+              10.24,
+              36.84
+            ],
+            [
+              10.24,
+              36.88
+            ],
+            [
+              10.195,
+              36.88
+            ],
+            [
+              10.195,
+              36.84
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": 3,
+      "properties": {
+        "objectid": 3,
+        "nom": "Ghazela"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              10.15,
+              36.88
+            ],
+            [
+              10.195,
+              36.88
+            ],
+            [
+              10.195,
+              36.92
+            ],
+            [
+              10.15,
+              36.92
+            ],
+            [
+              10.15,
+              36.88
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": 4,
+      "properties": {
+        "objectid": 4,
+        "nom": "Raoued"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              10.195,
+              36.88
+            ],
+            [
+              10.24,
+              36.88
+            ],
+            [
+              10.24,
+              36.92
+            ],
+            [
+              10.195,
+              36.92
+            ],
+            [
+              10.195,
+              36.88
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

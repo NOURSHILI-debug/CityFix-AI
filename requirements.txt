@@ -1,0 +1,11 @@
+arcgis
+ultralytics
+opencv-python-headless
+pandas
+numpy
+scikit-learn
+pyproj
+shapely
+pyyaml
+python-dotenv
+pytest

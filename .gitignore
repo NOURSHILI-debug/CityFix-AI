@@ -22,6 +22,9 @@ data/raw/**
 data/processed/**
 !data/sample/README.md
 
+# R4 backups taken before any write to ArcGIS
+data/backups/
+
 # Model artifacts
 *.pt
 *.pth
