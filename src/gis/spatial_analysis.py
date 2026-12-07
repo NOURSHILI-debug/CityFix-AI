@@ -171,7 +171,7 @@ def _nearest_distance_m(x, y, ref_df):
     return np.round(distances.min(axis=1), 1)
 
 
-def _is_blank(series):
+def is_blank(series):
     """Vrai si la valeur est vide ou ne contient que des espaces."""
     return series.map(lambda value: bool(pd.isna(value)) or str(value).strip() == "").astype(bool)
 
@@ -208,7 +208,7 @@ def fill_spatial(df, quartiers, ecoles_df, hopitaux_df):
     )
 
     # Quartier
-    rows = _is_blank(df[q_col]).to_numpy() & located
+    rows = is_blank(df[q_col]).to_numpy() & located
     if rows.any():
         polygons = _load_quartiers(quartiers)
         df.loc[rows, q_col] = [_find_quartier(Point(px, py), polygons)

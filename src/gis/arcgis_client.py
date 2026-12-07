@@ -246,12 +246,17 @@ def download_photo(layer, objectid, dest_dir):
     return Path(paths[0]) if paths else None
 
 
+def reports_with_photos(layer, where="1=1"):
+    """objectid des signalements ayant au moins une image jointe (lecture seule)."""
+    if not layer.properties.get("hasAttachments", False):
+        return set()
+    rows = layer.attachments.search(where=where, as_df=False)
+    return {row["PARENTOBJECTID"] for row in rows if _is_image(row, "CONTENTTYPE")}
+
+
 def count_reports_with_photos(layer, where="1=1"):
     """Nombre de signalements ayant au moins une image jointe (lecture seule)."""
-    if not layer.properties.get("hasAttachments", False):
-        return 0
-    rows = layer.attachments.search(where=where, as_df=False)
-    return len({row["PARENTOBJECTID"] for row in rows if _is_image(row, "CONTENTTYPE")})
+    return len(reports_with_photos(layer, where))
 
 
 # -----------------------------------------------------

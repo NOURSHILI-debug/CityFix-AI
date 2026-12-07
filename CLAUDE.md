@@ -104,6 +104,16 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 - `scripts/check_arcgis.py`: READ-ONLY check of the live layer (fields vs config, counts, empty spatial fields,
   reference layers, photos). Never add writes to it.
 - `tests/test_arcgis_client.py` uses fake layer objects: no network needed.
+- `src/pipeline/pipeline.py` `run(...)` + CLI `scripts/run_pipeline.py` (flags: `--dry-run`, `--offline PATH`,
+  `--limit N` = max photos sent to the AI, `--only-sim`/`--only-real`, `--gravity-source`, `--no-spatial-fill`):
+  load → AI → spatial → hotspots → score → send ONLY changed fields → summary. Logs: console + `logs/pipeline.log`.
+  - AI: reports with an image attachment AND empty `categorie_ia` AND empty `confiance_ia`
+    (no detection → `categorie_ia` None, `confiance_ia` 0, which marks the photo as done). Best = max `confiance_ia`.
+    `classify` is imported lazily, only if there is a photo; missing weights → warning, step skipped.
+  - Spatial: if `scripts/R1/jointure_2_2.py` exists, only a reminder to run it with `--vides`; else `fill_spatial`.
+  - Hotspot/score written for open reports only; resolved keep their values. Only fields existing in the source are written.
+  - Offline mode never writes to ArcGIS (acts as dry-run); references = `data/sample/fake_*`;
+    offline photos = `data/sample/photos/<objectid>.jpg|png`.
 - Tests: `pytest` from the repo root (`pytest.ini` sets `pythonpath = .`).
 
 ## Offline mode
