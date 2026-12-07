@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.ai import classification
 from src.config import COLUMNS, CONFIG, FIELDS
 from src.pipeline import pipeline
 from tests.test_arcgis_client import FakeAttachments, FakeFeature, FakeLayer
@@ -167,7 +168,7 @@ def test_ai_limit(tmp_path):
 
 def test_ai_skipped_when_weights_missing(tmp_path, monkeypatch, caplog):
     make_photos(tmp_path, [1])
-    monkeypatch.setattr(pipeline, "MODEL_PATH", tmp_path / "absent.pt")
+    monkeypatch.setattr(classification, "MODEL_PATH", tmp_path / "absent.pt")
 
     with caplog.at_level(logging.WARNING):
         output = run_offline(tmp_path)

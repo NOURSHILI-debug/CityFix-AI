@@ -1,6 +1,7 @@
 arcgis
 ultralytics
 opencv-python-headless
+pillow
 pandas
 numpy
 scikit-learn

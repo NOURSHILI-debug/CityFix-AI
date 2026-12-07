@@ -28,6 +28,9 @@ data/backups/
 # Local test photos for the offline pipeline (never pushed to GitHub)
 data/sample/photos/
 
+# Real photos (and their labels.csv) used to evaluate R3's model
+data/real_photos/
+
 # Model artifacts
 *.pt
 *.pth

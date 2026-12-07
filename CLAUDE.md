@@ -124,6 +124,14 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   `hotspot_summary`): one centroid point per cluster with cluster_id, nb_signalements, categorie_dominante,
   score_moyen, quartier_principal; an empty FeatureCollection when there are 0 hotspots.
 - Shared helpers: `json_value` (preprocessing) and `write_geojson` (spatial_analysis) for all GeoJSON exports.
+- `src/ai/classification.py` (R4, wraps R3's model without editing it): `load_classify()` (lazy import, None + warning
+  if the weights are missing), `pick_best_detection`, `annotated_image_path` (`results/R3/predictions/<stem>_prediction.jpg`).
+  Used by the pipeline and the evaluation.
+- `src/ai/evaluation.py` + `scripts/eval_real_photos.py --photos data/real_photos/ [--labels ...]`: evaluates R3's model
+  on real photos. Labels CSV `filename, true_categorie, my_gravite` (`,` or `;`, UTF-8 or Windows-1252 from Excel);
+  if missing, a template is created and the script stops. Warns when the smaller side is < 640 px (training size).
+  Outputs `data/processed/eval_real_photos.csv` and `eval_real_photos.md` (French report for R3).
+  Correct = best detection has the true category (no detection = wrong). `data/real_photos/` is git-ignored.
 - `data/sample/photos/` (local offline test photos) is git-ignored: never commit photos.
 - Tests: `pytest` from the repo root (`pytest.ini` sets `pythonpath = .`).
 

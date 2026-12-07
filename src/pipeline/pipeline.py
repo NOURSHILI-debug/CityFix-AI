@@ -16,12 +16,12 @@ Jamais statut, date_resolution ni les champs citoyens.
 """
 
 import logging
-import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from src.ai.classification import load_classify, pick_best_detection
 from src.config import COLUMNS, CONFIG, FIELDS, GRAVITY_SOURCES, ROOT_DIR
 from src.data.preprocessing import is_missing, load_reports_local, open_mask, to_utc_timestamp
 from src.gis.arcgis_client import (
@@ -39,7 +39,6 @@ from src.prioritization.scoring import score_dataframe
 
 logger = logging.getLogger(__name__)
 
-MODEL_PATH = ROOT_DIR / "results" / "R3" / "weights" / "best_v2.pt"
 R1_SCRIPT = ROOT_DIR / "scripts" / "R1" / "jointure_2_2.py"
 SAMPLE_DIR = ROOT_DIR / "data" / "sample"
 OFFLINE_PHOTO_DIR = SAMPLE_DIR / "photos"            # hors ligne : photos nommées <objectid>.jpg
@@ -93,36 +92,8 @@ def _local_photo(photo_dir, objectid):
 
 
 # -----------------------------------------------------
-# 2. IA
+# 2. IA (load_classify et pick_best_detection : src/ai/classification.py)
 # -----------------------------------------------------
-
-def pick_best_detection(detections):
-    """Détection valide de plus forte confiance, ou None si la liste est vide."""
-    valid = []
-    for detection in detections or []:
-        if detection.get("categorie_ia") in CONFIG["categories"]:
-            valid.append(detection)
-        else:
-            logger.warning("IA : catégorie hors domaine ignorée : %r", detection.get("categorie_ia"))
-    if not valid:
-        return None
-    return max(valid, key=lambda d: d.get("confiance_ia") or 0)
-
-
-def _load_classify():
-    """Import paresseux de classify() (R3) : charge le modèle. None si impossible."""
-    if not MODEL_PATH.exists():
-        logger.warning("IA ignorée : poids du modèle introuvables (%s). Demander best_v2.pt à R3.", MODEL_PATH)
-        return None
-    if str(ROOT_DIR) not in sys.path:
-        sys.path.insert(0, str(ROOT_DIR))
-    try:
-        from classify import classify  # import lent : charge le modèle YOLO
-    except Exception as error:
-        logger.warning("IA ignorée : import de classify impossible (%s)", error)
-        return None
-    return classify
-
 
 def run_ai_step(df, photo_ids, get_photo, limit=None, classify_fn=None):
     """
@@ -148,7 +119,7 @@ def run_ai_step(df, photo_ids, get_photo, limit=None, classify_fn=None):
 
     # Le modèle n'est chargé que s'il y a au moins une photo
     if classify_fn is None:
-        classify_fn = _load_classify()
+        classify_fn = load_classify()
         if classify_fn is None:
             stats["skipped"] = "modèle indisponible"
             return df, stats
