@@ -142,6 +142,11 @@ def _display_path(path):
         return str(path)
 
 
+def _display_dir(path):
+    """Dossier affiché avec un / final, par ex. « data/real_photos/ »."""
+    return Path(_display_path(path)).as_posix().rstrip("/") + "/"
+
+
 def evaluate_photos(photos, labels, classify_fn, min_side=MIN_SIDE_PX):
     """
     Passe chaque photo dans classify_fn. Retourne (DataFrame RESULT_COLUMNS, liste des photos en erreur).
@@ -516,13 +521,14 @@ def run_evaluation(photos_dir, labels_path=None, out_dir=OUT_DIR, classify_fn=No
     photos_dir = Path(photos_dir)
     labels_path = Path(labels_path) if labels_path else photos_dir / LABELS_NAME
 
-    if not photos_dir.is_dir():
+    # Dossier absent (créé) ou vide : message clair, rien d'autre n'est fait
+    created = not photos_dir.is_dir()
+    if created:
         photos_dir.mkdir(parents=True, exist_ok=True)
-        logger.error("Dossier %s créé : mettez-y les photos réelles puis relancez.", _display_path(photos_dir))
-        return {"status": "no_photos"}
     photos = list_photos(photos_dir)
     if not photos:
-        logger.error("Aucune photo (%s) dans %s.", ", ".join(PHOTO_EXTENSIONS), _display_path(photos_dir))
+        logger.error("Aucune photo dans %s%s\nAjoutez-y des photos (%s) puis relancez.",
+                     _display_dir(photos_dir), " (dossier créé)" if created else "", ", ".join(PHOTO_EXTENSIONS))
         return {"status": "no_photos"}
 
     # 1er lancement : modèle d'étiquettes à remplir, puis arrêt

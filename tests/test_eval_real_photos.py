@@ -1,4 +1,7 @@
-"""Tests de l'évaluation sur photos réelles, avec un classify() simulé (le modèle YOLO n'est pas chargé)."""
+"""
+Tests de l'évaluation sur photos réelles : classify() simulé (le modèle YOLO n'est jamais chargé)
+et 2-3 images générées dans un dossier temporaire (aucune vraie photo).
+"""
 
 import importlib.util
 import logging
@@ -18,14 +21,16 @@ def detection(categorie, confiance, gravite):
             "categorie": categorie, "confiance": confiance, "bbox": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}}
 
 
-# nom : (taille, détections renvoyées par le faux classify, true_categorie, my_gravite)
+# 3 images générées. nom : (taille, détections du faux classify, true_categorie, my_gravite)
 PHOTOS = {
     "a_pothole.jpg": ((800, 640), [detection("ROAD_CRACK", 0.40, 1), detection("POTHOLE", 0.90, 3)], "POTHOLE", "3"),
-    "b_crack.jpg": ((1024, 768), [detection("ROAD_CRACK", 0.75, 2)], "ROAD_CRACK", "1"),
-    "c_waste.png": ((320, 240), [detection("POTHOLE", 0.55, 2)], "WASTE", "2"),      # petite, erreur
-    "d_crack.jpg": ((640, 480), [], "ROAD_CRACK", "2"),                                # petite, rien détecté
-    "e_unknown.jpg": ((700, 700), [detection("WASTE", 0.60, 1)], "", ""),              # non étiquetée
+    "b_waste.png": ((320, 240), [detection("POTHOLE", 0.55, 2)], "WASTE", "1"),       # petite, erreur
+    "c_crack.jpg": ((640, 480), [], "ROAD_CRACK", "2"),                               # petite, rien détecté
 }
+
+
+def make_image(path, size):
+    Image.new("RGB", size, "gray").save(path)
 
 
 @pytest.fixture
@@ -33,7 +38,7 @@ def photo_dir(tmp_path):
     folder = tmp_path / "real_photos"
     folder.mkdir()
     for name, (size, _, _, _) in PHOTOS.items():
-        Image.new("RGB", size, "gray").save(folder / name)
+        make_image(folder / name, size)
     (folder / "notes.txt").write_text("pas une photo", encoding="utf-8")
     return folder
 
@@ -74,6 +79,34 @@ def must_not_run(photo):
     raise AssertionError("classify() ne doit pas être appelé")
 
 
+# ---------- Dossier vide ou absent ----------
+
+def test_empty_folder_prints_clear_message(tmp_path, caplog):
+    folder = tmp_path / "real_photos"
+    folder.mkdir()
+    (folder / "labels.csv").write_text("filename,true_categorie,my_gravite\n", encoding="utf-8")  # pas une photo
+
+    with caplog.at_level(logging.INFO):
+        output = evaluation.run_evaluation(folder, out_dir=tmp_path / "out", classify_fn=must_not_run)
+
+    assert output["status"] == "no_photos"
+    assert f"Aucune photo dans {folder.as_posix()}/" in caplog.text
+    assert not (tmp_path / "out").exists()
+
+
+def test_missing_folder_is_created(tmp_path, caplog):
+    folder = tmp_path / "absent"
+    with caplog.at_level(logging.INFO):
+        assert evaluation.run_evaluation(folder, classify_fn=must_not_run)["status"] == "no_photos"
+    assert folder.is_dir()
+    assert "Aucune photo dans" in caplog.text and "(dossier créé)" in caplog.text
+
+
+def test_message_uses_repo_relative_folder():
+    # Le message affiché pour le dossier par défaut est exactement « data/real_photos/ »
+    assert evaluation._display_dir(ROOT_DIR / "data" / "real_photos") == "data/real_photos/"
+
+
 # ---------- Modèle d'étiquettes ----------
 
 def test_missing_labels_creates_template_and_stops(photo_dir, tmp_path):
@@ -87,13 +120,7 @@ def test_missing_labels_creates_template_and_stops(photo_dir, tmp_path):
     assert not (tmp_path / "out").exists()
 
 
-def test_missing_photo_folder_is_created(tmp_path):
-    folder = tmp_path / "absent"
-    assert evaluation.run_evaluation(folder, classify_fn=must_not_run)["status"] == "no_photos"
-    assert folder.is_dir()
-
-
-# ---------- Évaluation complète ----------
+# ---------- Évaluation complète (3 images) ----------
 
 def test_full_evaluation(photo_dir, tmp_path, caplog):
     write_labels(photo_dir)
@@ -113,57 +140,64 @@ def test_full_evaluation(photo_dir, tmp_path, caplog):
     assert (a["categorie_ia"], a["confiance_ia"], a["gravite_ia"]) == ("POTHOLE", 0.9, 3)   # meilleure détection
     assert a["nb_detections"] == 2
     assert a["annotated_image"].endswith("a_pothole_prediction.jpg")
-    assert table["correct"].fillna("").tolist() == ["yes", "yes", "no", "no", ""]
-    assert table.loc["d_crack.jpg", "nb_detections"] == 0
-    assert pd.isna(table.loc["d_crack.jpg", "categorie_ia"])
+    assert table["correct"].tolist() == ["yes", "no", "no"]
+    assert table.loc["c_crack.jpg", "nb_detections"] == 0
+    assert pd.isna(table.loc["c_crack.jpg", "categorie_ia"])
 
-    # Indicateurs
+    # Exactitude, sans détection, confusion
     metrics = output["metrics"]
-    assert metrics["overall"] == {"n": 4, "ok": 2, "accuracy": 0.5}
+    assert metrics["overall"] == {"n": 3, "ok": 1, "accuracy": pytest.approx(1 / 3)}
     assert {c: m["accuracy"] for c, m in metrics["per_class"].items()} == {
-        "POTHOLE": 1.0, "ROAD_CRACK": 0.5, "WASTE": 0.0}
-    assert metrics["no_detection"] == ["d_crack.jpg"]
+        "POTHOLE": 1.0, "ROAD_CRACK": 0.0, "WASTE": 0.0}
+    assert metrics["no_detection"] == ["c_crack.jpg"]
     confusion = metrics["confusion"]
+    assert confusion.loc["POTHOLE", "POTHOLE"] == 1
     assert confusion.loc["WASTE", "POTHOLE"] == 1
     assert confusion.loc["ROAD_CRACK", evaluation.NO_DETECTION] == 1
-    assert int(confusion.to_numpy().sum()) == 4
+    assert int(confusion.to_numpy().sum()) == 3
 
-    # Gravité : a 3/3, b 2/1, c 2/2 ; d sans détection et e sans my_gravite sont exclus
+    # Gravité : a 3/3, b 2/1 ; c sans détection est exclue
     gravity = metrics["gravity"]
-    assert gravity["n"] == 3
-    assert gravity["exact"] == pytest.approx(2 / 3)
-    assert gravity["mae"] == pytest.approx(1 / 3)
-    assert gravity["bias"] == pytest.approx(1 / 3)
+    assert gravity["n"] == 2
+    assert gravity["exact"] == pytest.approx(0.5)
+    assert gravity["mae"] == pytest.approx(0.5)
+    assert gravity["bias"] == pytest.approx(0.5)
 
-    # Avec / sans les photos < 640 px (c : 320x240, d : 640x480)
-    assert metrics["small_photos"] == ["c_waste.png", "d_crack.jpg"]
-    assert metrics["by_size"]["all"]["accuracy"] == 0.5
+    # Avec / sans les photos < 640 px (b : 320x240, c : 640x480)
+    assert metrics["small_photos"] == ["b_waste.png", "c_crack.jpg"]
+    assert metrics["by_size"]["all"]["accuracy"] == pytest.approx(1 / 3)
     assert metrics["by_size"]["large"]["accuracy"] == 1.0
     assert metrics["by_size"]["small"]["accuracy"] == 0.0
-    warnings = [r.getMessage() for r in caplog.records if "petit côté" in r.getMessage()]
-    assert len(warnings) == 2
+    assert len([r for r in caplog.records if "petit côté" in r.getMessage()]) == 2
 
     # Rapport Markdown pour R3
     report = output["report"].read_text(encoding="utf-8")
-    for text in ("Exactitude globale : 50 %", "Matrice de confusion", "## Principales erreurs",
-                 "`c_waste.png` : WASTE prédit **POTHOLE**", "## Observations", "Classe la plus faible : WASTE"):
+    for text in ("Exactitude globale : 33 %", "Matrice de confusion", "## Principales erreurs",
+                 "`b_waste.png` : WASTE prédit **POTHOLE**", "Aucune détection sur 1 photo(s)",
+                 "## Observations", "Classe la plus faible : ROAD_CRACK"):
         assert text in report
 
 
-def test_unreadable_photo_is_skipped(tmp_path):
+def test_unreadable_and_unlabelled_photos(tmp_path, caplog):
+    # 2 images générées (une étiquetée, une absente de labels.csv) et un faux .jpg illisible
     folder = tmp_path / "photos"
     folder.mkdir()
-    Image.new("RGB", (800, 800)).save(folder / "ok.jpg")
+    make_image(folder / "ok.jpg", (800, 800))
+    make_image(folder / "extra.jpg", (900, 700))
     (folder / "broken.jpg").write_bytes(b"pas une image")
     (folder / "labels.csv").write_text("filename,true_categorie,my_gravite\nok.jpg,WASTE,1\nbroken.jpg,WASTE,1\n",
                                        encoding="utf-8")
 
-    output = evaluation.run_evaluation(folder, out_dir=tmp_path / "out",
-                                       classify_fn=lambda photo: [detection("WASTE", 0.8, 1)])
+    with caplog.at_level(logging.INFO):
+        output = evaluation.run_evaluation(folder, out_dir=tmp_path / "out",
+                                           classify_fn=lambda photo: [detection("WASTE", 0.8, 1)])
 
-    assert output["results"]["filename"].tolist() == ["ok.jpg"]
+    results = output["results"].set_index("filename")
+    assert results.index.tolist() == ["extra.jpg", "ok.jpg"]
     assert [e["filename"] for e in output["errors"]] == ["broken.jpg"]
-    assert output["metrics"]["overall"]["accuracy"] == 1.0
+    assert pd.isna(results.loc["extra.jpg", "correct"])           # non étiquetée : hors exactitude
+    assert output["metrics"]["overall"] == {"n": 1, "ok": 1, "accuracy": 1.0}
+    assert "absente(s) de labels.csv" in caplog.text and "extra.jpg" in caplog.text
 
 
 # ---------- Lecture des étiquettes ----------
@@ -205,14 +239,18 @@ def load_script():
     return module
 
 
-def test_cli_template_then_missing_weights(photo_dir, tmp_path, monkeypatch):
+def test_cli_empty_folder_template_then_missing_weights(photo_dir, tmp_path, monkeypatch):
     script = load_script()
     out = tmp_path / "out"
-    arguments = ["--photos", str(photo_dir), "--out-dir", str(out)]
 
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert script.main(["--photos", str(empty), "--out-dir", str(out)]) == 1      # dossier vide
+
+    arguments = ["--photos", str(photo_dir), "--out-dir", str(out)]
     assert script.main(arguments) == 0                     # 1er lancement : modèle d'étiquettes
     assert (photo_dir / "labels.csv").exists()
 
     monkeypatch.setattr(classification, "MODEL_PATH", tmp_path / "absent.pt")
-    assert script.main(arguments) == 1                     # poids absents : rien n'est écrit
+    assert script.main(arguments) == 1                     # poids absents : le modèle n'est pas chargé
     assert not out.exists()
