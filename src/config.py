@@ -34,7 +34,7 @@ def load_config(path=CONFIG_PATH):
         )
 
     # Chaque nom logique utilisé ailleurs doit exister dans "fields"
-    logical_names = list(config["optional_fields"])
+    logical_names = list(config["optional_fields"]) + list(config["protected_fields"])
     for names in config["field_types"].values():
         logical_names += names
     unknown = [name for name in logical_names if name not in config["fields"]]

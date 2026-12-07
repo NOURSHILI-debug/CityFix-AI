@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 from src.config import CONFIG, FIELDS, GRAVITY_SOURCES
+from src.data.preprocessing import is_missing as _is_missing
 from src.data.preprocessing import open_mask, to_utc_timestamp
 
 logger = logging.getLogger(__name__)
@@ -33,14 +34,6 @@ DIST_LOIN_M = 1000      # au-dessus : P = 0
 
 # Ancienneté maximale, en jours (A = 1 au-delà)
 AGE_MAX_JOURS = 30
-
-
-def _is_missing(value):
-    """Vrai si la valeur est vide (None, NaN, NaT, pd.NA)."""
-    try:
-        return value is None or bool(pd.isna(value))
-    except (TypeError, ValueError):
-        return False
 
 
 def _to_int_or_none(value):

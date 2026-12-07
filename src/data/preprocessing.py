@@ -48,7 +48,7 @@ def load_reports_local(path):
 
     df = _rename_columns(df)
     df = _fix_web_mercator(df)
-    df = _convert_types(df)
+    df = convert_types(df)
 
     # Avertir si des champs obligatoires manquent (les champs optionnels peuvent manquer)
     required = [FIELDS[name] for name in FIELDS if name not in CONFIG["optional_fields"]]
@@ -159,7 +159,15 @@ def open_mask(df):
     return df[FIELDS["statut"]] != CONFIG["status"]["resolved"]
 
 
-def _convert_types(df):
+def is_missing(value):
+    """Vrai si la valeur est vide (None, NaN, NaT, pd.NA)."""
+    try:
+        return value is None or bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def convert_types(df):
     """Convertit dates, entiers et réels selon field_types de fields.yaml."""
     types = CONFIG["field_types"]
 

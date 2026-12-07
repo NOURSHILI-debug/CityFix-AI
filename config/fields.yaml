@@ -47,6 +47,11 @@ fields:
 # Champs demandés mais peut-être absents de la couche : ignorer s'ils manquent
 optional_fields: [gravite_ia, hotspot, ordre_tournee]
 
+# Champs que R4 ne modifie JAMAIS (statut, date de résolution, champs citoyens)
+# update_reports refuse toute mise à jour qui les contient
+protected_fields: [statut, date_resolution, categorie, description, date_signalement,
+                   gravite, taille_nid_de_poule, danger_usagers, type_dechets]
+
 # Types des champs (noms logiques), pour convertir les exports locaux
 field_types:
   dates: [date_signalement, date_resolution]

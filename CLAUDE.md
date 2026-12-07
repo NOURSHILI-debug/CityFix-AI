@@ -94,6 +94,16 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   `window_days`; adds `hotspot` 0/1 and `cluster_id`, -1 = none), `hotspot_summary`,
   `fill_spatial` (fills only EMPTY quartier/distances, R1's method: UTM 32N, 0.1 m, nearest quartier if outside).
 - Order: `detect_hotspots` → `score_dataframe` (the score reads the hotspot column).
+- `src/gis/arcgis_client.py` (ArcGIS API for Python): `connect()`, `get_layer(gis, item_id=None)`,
+  `find_item_by_title` / `find_layer_by_title` (exact title, only the user's and their groups' items; error if 0 or >1),
+  `layer_field_names`, `count_features`, `fetch_reports` (out_sr 4326, UTC dates), `fetch_reference`
+  (points → lat/lon; quartiers → shapely `geometry` column, usable directly by `fill_spatial`), `download_photo`,
+  `count_reports_with_photos`, `backup_layer`, `update_reports`.
+- `update_reports` refuses `protected_fields` (config) and views (`signalements_public`), drops fields missing from
+  the layer with a warning, always backs up to `data/backups/` first, sends batches of 100 with `rollback_on_failure=False`.
+- `scripts/check_arcgis.py`: READ-ONLY check of the live layer (fields vs config, counts, empty spatial fields,
+  reference layers, photos). Never add writes to it.
+- `tests/test_arcgis_client.py` uses fake layer objects: no network needed.
 - Tests: `pytest` from the repo root (`pytest.ini` sets `pythonpath = .`).
 
 ## Offline mode
