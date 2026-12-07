@@ -17,9 +17,11 @@ from shapely.geometry import Point, shape
 from sklearn.cluster import DBSCAN
 
 from src.config import CONFIG, FIELDS, COLUMNS
-from src.data.preprocessing import open_mask, to_utc_series, to_utc_timestamp
+from src.data.preprocessing import json_value, open_mask, to_utc_series, to_utc_timestamp
 
 logger = logging.getLogger(__name__)
+
+HOTSPOTS_FILE = "hotspots.geojson"
 
 # Rayon terrestre moyen, en mètres (le même pour haversine et DBSCAN)
 EARTH_RADIUS_M = 6_371_000
@@ -117,6 +119,40 @@ def hotspot_summary(df):
 
     summary = pd.DataFrame(rows, columns=columns)
     return summary.sort_values(["nb_signalements", cluster_col], ascending=[False, True]).reset_index(drop=True)
+
+
+def write_geojson(collection, path):
+    """Écrit une FeatureCollection GeoJSON (UTF-8, fins de ligne \\n). Retourne le chemin."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(collection, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    return path
+
+
+def hotspots_geojson(summary):
+    """Un point par hotspot (centroïde) avec les colonnes du résumé en attributs."""
+    lat, lon = COLUMNS["lat"], COLUMNS["lon"]
+    features = []
+    for _, row in summary.iterrows():
+        properties = {col: json_value(row[col]) for col in summary.columns if col not in (lat, lon)}
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [round(float(row[lon]), 6), round(float(row[lat]), 6)]},
+            "properties": properties,
+        })
+    return {"type": "FeatureCollection", "features": features}
+
+
+def export_hotspots(df, export_dir):
+    """
+    Écrit hotspots.geojson à partir de hotspot_summary(df), même s'il n'y a aucun
+    hotspot (FeatureCollection vide). Retourne (chemin, nombre de hotspots).
+    """
+    summary = hotspot_summary(df)
+    path = write_geojson(hotspots_geojson(summary), Path(export_dir) / HOTSPOTS_FILE)
+    return path, len(summary)
 
 
 # -----------------------------------------------------

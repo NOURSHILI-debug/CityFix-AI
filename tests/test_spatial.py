@@ -9,7 +9,14 @@ import pandas as pd
 import pytest
 
 from src.config import CONFIG, COLUMNS, FIELDS
-from src.gis.spatial_analysis import detect_hotspots, fill_spatial, haversine_m, hotspot_summary
+from src.gis.spatial_analysis import (
+    HOTSPOTS_FILE,
+    detect_hotspots,
+    export_hotspots,
+    fill_spatial,
+    haversine_m,
+    hotspot_summary,
+)
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 STATUS = CONFIG["status"]
@@ -100,6 +107,35 @@ def test_hotspot_summary():
     assert row["quartier_principal"] == "Ariana Centre"
     assert row["score_moyen"] == 50.0
     assert haversine_m(row[LAT], row[LON], *CENTER) < 100
+
+
+def test_export_hotspots_geojson(tmp_path):
+    df = make_reports(close_points(10) + FAR_POINTS, [STATUS["new"]] * 12)
+    df[FIELDS["score_priorite"]] = [50.0] * 10 + [10.0, 10.0]
+    path, count = export_hotspots(detect_hotspots(df, **HOTSPOT_PARAMS), tmp_path)
+
+    assert path == tmp_path / HOTSPOTS_FILE and count == 1
+    collection = json.loads(path.read_text(encoding="utf-8"))
+    assert collection["type"] == "FeatureCollection"
+    feature = collection["features"][0]
+    assert feature["geometry"]["type"] == "Point"
+    lon, lat = feature["geometry"]["coordinates"]
+    assert haversine_m(lat, lon, *CENTER) < 100
+    assert feature["properties"] == {
+        CLUSTER: 0,
+        "nb_signalements": 10,
+        "categorie_dominante": "POTHOLE",
+        "score_moyen": 50.0,
+        "quartier_principal": "Ariana Centre",
+    }
+
+
+def test_export_hotspots_empty_when_no_hotspot(tmp_path):
+    # Points dispersés : aucun hotspot, mais le fichier est quand même écrit
+    df = make_reports(FAR_POINTS, [STATUS["new"]] * 2)
+    path, count = export_hotspots(detect_hotspots(df, **HOTSPOT_PARAMS), tmp_path)
+    assert count == 0
+    assert json.loads(path.read_text(encoding="utf-8")) == {"type": "FeatureCollection", "features": []}
 
 
 # ---------- Quartier et distances ----------

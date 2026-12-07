@@ -96,6 +96,11 @@ hotspot:
 # (gravité IA pas encore validée -> citizen par défaut)
 gravity_source: citizen
 
+# Tournée d'intervention : les tour_size meilleurs scores parmi ces statuts
+# (EN_COURS est déjà attribué à un agent, donc exclu)
+tour_statuts: [NOUVEAU]
+tour_size: 10
+
 # Dépôt de départ de la tournée : Mairie d'Ariana
 depot:
   name: Mairie d'Ariana   # TODO confirm

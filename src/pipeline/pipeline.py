@@ -5,11 +5,14 @@ Pipeline CityFix-AI (R4), de bout en bout :
 2. IA : classification des photos pas encore traitées (classify() de R3) ;
 3. remplissage spatial des quartiers / distances vides (ou rappel du script de R1) ;
 4. hotspots puis score de priorité de tous les signalements ouverts ;
+   tournée d'intervention (top N des statuts tour_statuts) ;
+   exports GeoJSON à chaque exécution : hotspots.geojson, tournee_arrets.geojson, tournee_itineraire.geojson ;
 5. envoi à ArcGIS des SEULS champs modifiés (sauvegarde avant écriture) ;
 6. résumé.
 
-Champs écrits : categorie_ia, confiance_ia, gravite_ia, quartier, dist_ecole_m,
-dist_hopital_m, hotspot, score_priorite. Jamais statut, date_resolution ni les champs citoyens.
+Champs écrits (s'ils existent dans la couche) : categorie_ia, confiance_ia, gravite_ia, quartier,
+dist_ecole_m, dist_hopital_m, hotspot, score_priorite, ordre_tournee.
+Jamais statut, date_resolution ni les champs citoyens.
 """
 
 import logging
@@ -30,7 +33,8 @@ from src.gis.arcgis_client import (
     reports_with_photos,
     update_reports,
 )
-from src.gis.spatial_analysis import detect_hotspots, fill_spatial, is_blank
+from src.gis.spatial_analysis import detect_hotspots, export_hotspots, fill_spatial, is_blank
+from src.gis.tour import build_tour, export_tour
 from src.prioritization.scoring import score_dataframe
 
 logger = logging.getLogger(__name__)
@@ -41,6 +45,7 @@ SAMPLE_DIR = ROOT_DIR / "data" / "sample"
 OFFLINE_PHOTO_DIR = SAMPLE_DIR / "photos"            # hors ligne : photos nommées <objectid>.jpg
 PHOTO_DIR = ROOT_DIR / "data" / "processed" / "photos"
 PREVIEW_PATH = ROOT_DIR / "data" / "processed" / "pipeline_preview.csv"
+EXPORT_DIR = ROOT_DIR / "data" / "processed"         # GeoJSON des hotspots et de la tournée
 BACKUP_DIR = ROOT_DIR / "data" / "backups"
 
 PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png")
@@ -50,7 +55,8 @@ SCORE_BINS = [0, 20, 40, 60, 80, 100]
 AI_FIELDS = ["categorie_ia", "confiance_ia", "gravite_ia"]
 SPATIAL_FIELDS = ["quartier", "dist_ecole_m", "dist_hopital_m"]
 SCORE_FIELDS = ["hotspot", "score_priorite"]
-UPDATABLE_FIELDS = AI_FIELDS + SPATIAL_FIELDS + SCORE_FIELDS
+TOUR_FIELDS = ["ordre_tournee"]
+UPDATABLE_FIELDS = AI_FIELDS + SPATIAL_FIELDS + SCORE_FIELDS + TOUR_FIELDS
 
 
 # -----------------------------------------------------
@@ -308,6 +314,7 @@ def _summary_text(df, info, ai, updates, write):
     in_hotspot = df.loc[is_open, COLUMNS["cluster_id"]] >= 0 if len(df) else pd.Series(dtype=bool)
     n_clusters = df.loc[is_open & (df[COLUMNS["cluster_id"]] >= 0), COLUMNS["cluster_id"]].nunique() if len(df) else 0
     lines.append(f"Hotspots : {int(in_hotspot.sum())} signalement(s) dans {n_clusters} hotspot(s)")
+    lines.append(f"     export : {info['hotspots_path']}")
 
     # Scores des signalements ouverts
     scores = df.loc[is_open, score_col].dropna() if len(df) else pd.Series(dtype=float)
@@ -322,8 +329,22 @@ def _summary_text(df, info, ai, updates, write):
 
         top = df.loc[is_open].sort_values(score_col, ascending=False).head(10)
         columns = [COLUMNS["objectid"], FIELDS["categorie"], FIELDS["quartier"], score_col, hotspot_col]
-        lines.append("Top 10 des priorités :")
+        lines.append("Top 10 des priorités (tous les ouverts) :")
         lines.append(top[[c for c in columns if c in top.columns]].to_string(index=False))
+
+    # Tournée d'intervention
+    tour = info["tour"]
+    stops = tour["stops"]
+    lines.append(f"Tournée (statuts {', '.join(CONFIG['tour_statuts'])}) : {len(stops)} arrêt(s), "
+                 f"{tour['length_km']} km à vol d'oiseau depuis {CONFIG['depot'].get('name')}")
+    if len(stops):
+        columns = [FIELDS["ordre_tournee"], COLUMNS["objectid"], FIELDS["categorie"], FIELDS["statut"],
+                   FIELDS["quartier"], score_col]
+        lines.append(stops[columns].to_string(index=False))
+    if not tour["written"]:
+        lines.append(f"     {FIELDS['ordre_tournee']} absent de la couche : non écrit (exports GeoJSON seulement)")
+    lines.append(f"     exports : {tour['paths'][0]}")
+    lines.append(f"               {tour['paths'][1]}")
 
     # Mises à jour
     per_field = {}
@@ -343,7 +364,7 @@ def _summary_text(df, info, ai, updates, write):
 
 def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=False,
         gravity_source=None, spatial_fill=True, now=None, classify_fn=None,
-        photo_dir=None, preview_path=PREVIEW_PATH):
+        photo_dir=None, preview_path=PREVIEW_PATH, export_dir=EXPORT_DIR):
     """
     Lance le pipeline et retourne un dict :
     reports (DataFrame final), original (DataFrame chargé), updates, result (envoi), ai (stats).
@@ -352,6 +373,7 @@ def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=
     dry_run      : tout calculer, ne rien écrire, enregistrer l'aperçu preview_path.
     limit        : nombre maximum de photos analysées par l'IA.
     classify_fn  : remplace classify() de R3 (tests).
+    export_dir   : dossier des GeoJSON des hotspots et de la tournée (toujours produits, même en dry-run).
     """
     if only_sim and only_real:
         raise ValueError("--only-sim et --only-real sont incompatibles")
@@ -401,6 +423,15 @@ def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=
     df = run_hotspot_step(df, now)
     df = score_dataframe(df, now=now, gravity_source=gravity_source)
 
+    # Export des hotspots (un point par hotspot, fichier écrit même s'il n'y en a aucun)
+    hotspots_path, n_hotspots = export_hotspots(df, export_dir)
+    logger.info("Hotspots : %d hotspot(s) ; export %s", n_hotspots, hotspots_path)
+
+    # Tournée : ordre_tournee (écrit seulement si le champ existe) + exports GeoJSON (toujours)
+    df, stops = build_tour(df)
+    stops_path, route_path, length_km = export_tour(stops, export_dir, now=now)
+    logger.info("Tournée : %d arrêt(s), %.2f km ; exports %s, %s", len(stops), length_km, stops_path, route_path)
+
     # 5. Modifications et écriture
     updates = compute_updates(original, df, writable_columns)
     result = {"success": 0, "failure": 0, "skipped": 0, "errors": []}
@@ -421,7 +452,11 @@ def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=
 
     # 6. Résumé
     info = {"source": source, "gravity_source": gravity_source, "spatial_filled": spatial_filled,
-            "filter": "SIM seulement" if only_sim else "réels seulement" if only_real else "tous"}
+            "filter": "SIM seulement" if only_sim else "réels seulement" if only_real else "tous",
+            "hotspots_path": hotspots_path,
+            "tour": {"stops": stops, "length_km": length_km, "paths": (stops_path, route_path),
+                     "written": FIELDS["ordre_tournee"] in writable_columns}}
     logger.info(_summary_text(df, info, ai_stats, updates, write))
 
-    return {"reports": df, "original": original, "updates": updates, "result": result, "ai": ai_stats}
+    return {"reports": df, "original": original, "updates": updates, "result": result, "ai": ai_stats,
+            "tour": stops, "exports": (stops_path, route_path), "hotspots_export": hotspots_path}

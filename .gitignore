@@ -25,6 +25,9 @@ data/processed/**
 # R4 backups taken before any write to ArcGIS
 data/backups/
 
+# Local test photos for the offline pipeline (never pushed to GitHub)
+data/sample/photos/
+
 # Model artifacts
 *.pt
 *.pth

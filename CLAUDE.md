@@ -114,6 +114,17 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   - Hotspot/score written for open reports only; resolved keep their values. Only fields existing in the source are written.
   - Offline mode never writes to ArcGIS (acts as dry-run); references = `data/sample/fake_*`;
     offline photos = `data/sample/photos/<objectid>.jpg|png`.
+- `src/gis/tour.py` (no ArcGIS): intervention tour = top `tour_size` (10) scores among `tour_statuts`
+  (config, default `[NOUVEAU]`: EN_COURS is already assigned to an agent). Order: nearest neighbour from the depot
+  + 2-opt, closed loop, straight-line (haversine) distances, no road network. `ordre_tournee` = 1..n on the stops and
+  CLEARED on every other row; written only if the field exists in the layer (optional field).
+  GeoJSON exports ALWAYS produced (dry-run, offline, field missing): `data/processed/tournee_arrets.geojson`
+  (numbered points) and `data/processed/tournee_itineraire.geojson` (depot → stops → depot line, `longueur_km`).
+- Every pipeline run also writes `data/processed/hotspots.geojson` (`export_hotspots` in spatial_analysis, from
+  `hotspot_summary`): one centroid point per cluster with cluster_id, nb_signalements, categorie_dominante,
+  score_moyen, quartier_principal; an empty FeatureCollection when there are 0 hotspots.
+- Shared helpers: `json_value` (preprocessing) and `write_geojson` (spatial_analysis) for all GeoJSON exports.
+- `data/sample/photos/` (local offline test photos) is git-ignored: never commit photos.
 - Tests: `pytest` from the repo root (`pytest.ini` sets `pythonpath = .`).
 
 ## Offline mode

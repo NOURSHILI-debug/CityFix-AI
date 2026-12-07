@@ -1,5 +1,6 @@
 """Tests du pipeline (src/pipeline/pipeline.py), sans ArcGIS ni vrai modèle."""
 
+import json
 import logging
 import sys
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,7 @@ def forget_classify(monkeypatch):
 
 def run_offline(tmp_path, path=SAMPLE, **kwargs):
     kwargs.setdefault("photo_dir", tmp_path / "photos")
+    kwargs.setdefault("export_dir", tmp_path / "exports")
     return pipeline.run(offline_path=path, dry_run=True, preview_path=tmp_path / "preview.csv", **kwargs)
 
 
@@ -70,6 +72,24 @@ def test_only_real_on_simulated_data_gives_empty_run(tmp_path):
     output = run_offline(tmp_path, only_real=True)
     assert len(output["reports"]) == 0
     assert output["updates"] == []
+    # 0 hotspot : hotspots.geojson est quand même écrit, vide
+    collection = json.loads(output["hotspots_export"].read_text(encoding="utf-8"))
+    assert collection == {"type": "FeatureCollection", "features": []}
+
+
+def test_pipeline_writes_hotspots_geojson(tmp_path):
+    output = run_offline(tmp_path)
+    df = output["reports"]
+    assert output["hotspots_export"] == tmp_path / "exports" / "hotspots.geojson"
+
+    features = json.loads(output["hotspots_export"].read_text(encoding="utf-8"))["features"]
+    clusters = df.loc[df[COLUMNS["cluster_id"]] >= 0, COLUMNS["cluster_id"]]
+    assert len(features) == clusters.nunique()
+    for feature in features:
+        properties = feature["properties"]
+        assert set(properties) == {COLUMNS["cluster_id"], "nb_signalements", "categorie_dominante",
+                                   "score_moyen", "quartier_principal"}
+        assert properties["nb_signalements"] == (clusters == properties[COLUMNS["cluster_id"]]).sum()
 
 
 # ---------- Étape IA avec classify simulé ----------
@@ -228,7 +248,7 @@ def test_online_run_sends_only_changed_fields(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "get_layer", lambda gis: layer)
     monkeypatch.setattr(pipeline, "BACKUP_DIR", tmp_path / "backups")
 
-    output = pipeline.run(now=now)
+    output = pipeline.run(now=now, export_dir=tmp_path / "exports")
 
     assert layer.edit_batches == [[{"attributes": {"OBJECTID": 2, FIELDS["score_priorite"]: 80.0}}]]
     assert output["result"]["success"] == 1 and output["result"]["failure"] == 0

@@ -41,6 +41,14 @@ def load_config(path=CONFIG_PATH):
     if unknown:
         raise ValueError(f"Champs logiques inconnus dans fields.yaml : {unknown}")
 
+    # tour_statuts : uniquement des valeurs de statut connues
+    known_status = set(config["status"].values())
+    bad_status = [s for s in config["tour_statuts"] if s not in known_status]
+    if bad_status or not config["tour_statuts"]:
+        raise ValueError(f"tour_statuts invalide : {config['tour_statuts']} (valeurs : {sorted(known_status)})")
+    if not isinstance(config["tour_size"], int) or config["tour_size"] < 1:
+        raise ValueError(f"tour_size doit être un entier positif : {config['tour_size']!r}")
+
     return config
 
 

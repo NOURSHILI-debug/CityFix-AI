@@ -7,6 +7,7 @@ signalements_cityfix, sans connexion à ArcGIS.
 
 import json
 import logging
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -165,6 +166,17 @@ def is_missing(value):
         return value is None or bool(pd.isna(value))
     except (TypeError, ValueError):
         return False
+
+
+def json_value(value):
+    """Valeur pandas/numpy -> valeur JSON (vide -> None, numpy -> Python, date -> ISO)."""
+    if is_missing(value):
+        return None
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
 
 
 def convert_types(df):
