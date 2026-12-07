@@ -53,11 +53,12 @@ field_types:
   integers: [gravite, gravite_ia, hotspot, ordre_tournee]
   doubles: [confiance_ia, score_priorite, dist_ecole_m, dist_hopital_m]
 
-# Colonnes techniques ajoutées au chargement (pas des champs de la couche)
+# Colonnes techniques ajoutées par le code (pas des champs de la couche)
 columns:
   objectid: objectid
   lat: lat
   lon: lon
+  cluster_id: cluster_id   # numéro de hotspot DBSCAN (-1 = aucun)
 
 # Domaine des catégories (identique pour categorie et categorie_ia)
 categories: [POTHOLE, ROAD_CRACK, WASTE]

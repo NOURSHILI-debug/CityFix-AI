@@ -9,6 +9,7 @@ import json
 import logging
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from pyproj import Transformer
 
@@ -117,13 +118,45 @@ def _fix_web_mercator(df):
     return df
 
 
-def _to_utc(series):
-    """Convertit une colonne de dates en datetime UTC (epoch ms ArcGIS ou texte)."""
+def to_utc_series(series):
+    """Convertit une colonne de dates en datetime UTC (epoch ms ArcGIS, texte ou datetime)."""
     if pd.api.types.is_numeric_dtype(series):
         # ArcGIS renvoie les dates en millisecondes depuis 1970, en UTC
         return pd.to_datetime(series, unit="ms", utc=True)
     # Texte : les dates sans fuseau sont considérées comme UTC
     return pd.to_datetime(series, utc=True, errors="coerce", format="mixed")
+
+
+def to_utc_timestamp(value):
+    """
+    Convertit une date isolée en pandas Timestamp UTC.
+
+    Accepte un datetime (avec fuseau), un Timestamp ou des millisecondes epoch.
+    Retourne None si la valeur est vide.
+    """
+    if value is None:
+        return None
+    # Nombre = millisecondes epoch (format ArcGIS)
+    if isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool):
+        if pd.isna(value):
+            return None
+        return pd.Timestamp(int(value), unit="ms", tz="UTC")
+    if pd.isna(value):
+        return None
+
+    timestamp = pd.Timestamp(value)
+    if timestamp.tzinfo is None:
+        logger.warning("Date sans fuseau horaire, considérée comme UTC : %s", value)
+        return timestamp.tz_localize("UTC")
+    return timestamp.tz_convert("UTC")
+
+
+def open_mask(df):
+    """
+    Masque des signalements ouverts : statut <> RESOLU.
+    Un statut vide est considéré comme ouvert (valeur par défaut NOUVEAU).
+    """
+    return df[FIELDS["statut"]] != CONFIG["status"]["resolved"]
 
 
 def _convert_types(df):
@@ -134,7 +167,7 @@ def _convert_types(df):
         col = FIELDS[name]
         if col in df.columns:
             before = df[col].notna().sum()
-            df[col] = _to_utc(df[col])
+            df[col] = to_utc_series(df[col])
             lost = before - df[col].notna().sum()
             if lost:
                 logger.warning("%d date(s) illisible(s) dans %s", lost, col)

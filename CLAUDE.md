@@ -72,7 +72,8 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 
 ## Priority score (charter)
 `score = 100 × (0.40·G + 0.25·P + 0.20·H + 0.15·A)`
-- G = gravite / 3 (citizen `gravite` by default; `gravity_source: citizen | ai | max` in config; AI gravity not validated yet).
+- G = 0.33 / 0.66 / 1.0 for gravite 1 / 2 / 3; empty or invalid → treated as 1 with a warning
+  (citizen `gravite` by default; `gravity_source: citizen | ai | max` in config; AI gravity not validated yet).
 - P = 1 if min(dist_ecole_m, dist_hopital_m) ≤ 200, 0 if ≥ 1000, linear in between.
 - H = hotspot (0/1). A = min(age_days / 30, 1).
 - Hotspots: DBSCAN, `eps_m: 250`, `min_samples: 8`, `window_days: 30` (config).
@@ -84,11 +85,23 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 - **Never print or log passwords.**
 - Code style: simple Python, comments in French.
 
+## Modules (R4)
+- `src/data/preprocessing.py`: `load_reports_local`, `to_utc_series`, `to_utc_timestamp` (datetime / Timestamp / epoch ms),
+  `open_mask(df)` (statut <> RESOLU; an empty statut counts as open).
+- `src/prioritization/scoring.py`: pure functions `g_component`, `p_component`, `a_component`, `priority_score`,
+  `pick_gravity`, `score_dataframe` (rescores open reports only; resolved keep their value). Weights are constants at the top.
+- `src/gis/spatial_analysis.py`: `haversine_m`, `detect_hotspots` (DBSCAN haversine on open reports of the last
+  `window_days`; adds `hotspot` 0/1 and `cluster_id`, -1 = none), `hotspot_summary`,
+  `fill_spatial` (fills only EMPTY quartier/distances, R1's method: UTM 32N, 0.1 m, nearest quartier if outside).
+- Order: `detect_hotspots` → `score_dataframe` (the score reads the hotspot column).
+- Tests: `pytest` from the repo root (`pytest.ini` sets `pythonpath = .`).
+
 ## Offline mode
 - `python scripts/make_fake_export.py` → `data/sample/fake_reports.csv` (150 reports), `fake_ecoles.csv`,
   `fake_hopitaux.csv`, `fake_quartiers.geojson` (versioned, fictitious data).
 - `src.data.preprocessing.load_reports_local(path)` reads a CSV/GeoJSON export → DataFrame with real field names
   + `objectid`, `lat`, `lon`, UTC dates.
+- `python scripts/score_local.py` → hotspots + scores on the sample, writes `data/processed/scored.csv` (git-ignored).
 
 ## Environment
 - Windows, Python 3.13, venv in `.venv/`: `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
