@@ -11,8 +11,9 @@ Remarques :
 - le quartier de chaque signalement correspond bien aux polygones de fake_quartiers ;
 - les distances (50-3000 m) sont tirées au hasard : elles ne correspondent PAS
   aux écoles/hôpitaux fictifs, l'étape spatiale doit les recalculer ;
-- les champs optionnels (gravite_ia, hotspot, ordre_tournee) sont absents,
-  comme sur la couche actuelle.
+- les champs optionnels (hotspot, ordre_tournee) sont absents,
+  comme sur la couche actuelle ;
+- gravite est remplie partout, comme pour les 400 points [SIM] de la couche.
 
 Usage : python scripts/make_fake_export.py
 """

@@ -2,7 +2,9 @@
 Analyses spatiales CityFix-AI (R4), sans ArcGIS :
 - distance haversine ;
 - détection des hotspots (DBSCAN) et leur résumé ;
-- remplissage du quartier et des distances école/hôpital (même méthode que R1).
+- quartier et distances école/hôpital, méthode de R1 (tâche 2.2) : compute_spatial (calcul),
+  fill_spatial (remplit seulement les valeurs vides), utilisés par scripts/R1/jointure_2_2.py
+  et, en secours, par le pipeline.
 """
 
 import json
@@ -22,6 +24,11 @@ from src.data.preprocessing import json_value, open_mask, to_utc_series, to_utc_
 logger = logging.getLogger(__name__)
 
 HOTSPOTS_FILE = "hotspots.geojson"
+
+# Champs de la jointure spatiale de R1 (noms logiques), écrits par scripts/R1/jointure_2_2.py
+SPATIAL_FIELDS = ["quartier", "dist_ecole_m", "dist_hopital_m"]
+# Colonne technique de compute_spatial : point hors de tout quartier (quartier le plus proche)
+OUTSIDE_COLUMN = "hors_quartier"
 
 # Rayon terrestre moyen, en mètres (le même pour haversine et DBSCAN)
 EARTH_RADIUS_M = 6_371_000
@@ -184,12 +191,12 @@ def _load_quartiers(quartiers):
             for name, geometry in items]
 
 
-def _find_quartier(point, polygons):
-    """Quartier contenant le point ; sinon le quartier le plus proche."""
+def _locate_quartier(point, polygons):
+    """(nom, hors) : quartier contenant le point ; sinon le plus proche, avec hors = True."""
     for name, polygon in polygons:
         if polygon.covers(point):
-            return name
-    return min(polygons, key=lambda item: item[1].distance(point))[0]
+            return name, False
+    return min(polygons, key=lambda item: item[1].distance(point))[0], True
 
 
 def _nearest_distance_m(x, y, ref_df):
@@ -212,50 +219,85 @@ def is_blank(series):
     return series.map(lambda value: bool(pd.isna(value)) or str(value).strip() == "").astype(bool)
 
 
+def located_mask(df):
+    """Signalements qui ont des coordonnées (lat et lon)."""
+    return df[COLUMNS["lat"]].notna() & df[COLUMNS["lon"]].notna()
+
+
+def spatial_empty_mask(df):
+    """Signalements dont au moins un des 3 champs quartier / dist_ecole_m / dist_hopital_m est vide."""
+    empty = pd.Series(False, index=df.index)
+    for name in SPATIAL_FIELDS:
+        col = FIELDS[name]
+        empty |= is_blank(df[col]) if col in df.columns else True
+    return empty
+
+
+def compute_spatial(df, quartiers, ecoles_df, hopitaux_df):
+    """
+    Méthode de R1 (tâche 2.2), pour CHAQUE signalement localisé de df, sans modifier df :
+    - quartier : polygone qui contient le point (shapely) ; hors de tout quartier, le quartier
+      le plus proche (le champ est donc toujours rempli) ;
+    - dist_ecole_m, dist_hopital_m : distance à vol d'oiseau au point le plus proche, calculée en
+      UTM 32N (EPSG:32632) avec pyproj, jamais en degrés, arrondie à 0,1 m.
+
+    quartiers : chemin GeoJSON, dict GeoJSON ou (Geo)DataFrame avec une colonne geometry.
+    ecoles_df, hopitaux_df : DataFrames avec colonnes lat / lon.
+    Retourne un DataFrame (même index que df) : quartier, dist_ecole_m, dist_hopital_m et
+    hors_quartier (True : hors de tout quartier, quartier le plus proche utilisé).
+    Signalement sans coordonnées : valeurs vides, hors_quartier False.
+    """
+    q_col, de_col, dh_col = (FIELDS[name] for name in SPATIAL_FIELDS)
+    result = pd.DataFrame({q_col: pd.Series(None, index=df.index, dtype=object),
+                           de_col: np.nan, dh_col: np.nan, OUTSIDE_COLUMN: False}, index=df.index)
+
+    located = located_mask(df).to_numpy()
+    if not located.any():
+        return result
+
+    # Projection des signalements localisés en UTM 32N
+    x, y = _TO_UTM.transform(
+        df.loc[located, COLUMNS["lon"]].to_numpy(dtype=float),
+        df.loc[located, COLUMNS["lat"]].to_numpy(dtype=float),
+    )
+    x, y = np.asarray(x), np.asarray(y)
+
+    polygons = _load_quartiers(quartiers)
+    found = [_locate_quartier(Point(px, py), polygons) for px, py in zip(x, y)]
+    result.loc[located, q_col] = [name for name, _ in found]
+    result.loc[located, OUTSIDE_COLUMN] = [outside for _, outside in found]
+    result.loc[located, de_col] = _nearest_distance_m(x, y, ecoles_df)
+    result.loc[located, dh_col] = _nearest_distance_m(x, y, hopitaux_df)
+    return result
+
+
 def fill_spatial(df, quartiers, ecoles_df, hopitaux_df):
     """
     Remplit quartier, dist_ecole_m et dist_hopital_m UNIQUEMENT là où ils sont vides
-    (les valeurs existantes de R1 ne sont jamais écrasées).
-
-    - distances en UTM 32N (EPSG:32632) avec pyproj, arrondies à 0,1 m ;
-    - quartier par point dans polygone (shapely) ; hors de tout polygone -> quartier le plus proche.
+    (les valeurs existantes de R1 ne sont jamais écrasées). Calcul : compute_spatial.
 
     quartiers : chemin GeoJSON, dict GeoJSON ou GeoDataFrame.
     ecoles_df, hopitaux_df : DataFrames avec colonnes lat / lon.
     """
     df = df.copy()
-    lat, lon = COLUMNS["lat"], COLUMNS["lon"]
-    q_col = FIELDS["quartier"]
+    q_col, de_col, dh_col = (FIELDS[name] for name in SPATIAL_FIELDS)
 
-    for col in (q_col, FIELDS["dist_ecole_m"], FIELDS["dist_hopital_m"]):
+    for col in (q_col, de_col, dh_col):
         if col not in df.columns:
             df[col] = np.nan
     # Colonne quartier en texte (une colonne entièrement vide est lue comme float)
     if not pd.api.types.is_string_dtype(df[q_col]):
         df[q_col] = df[q_col].astype(object)
-
-    # Projection des signalements localisés en UTM 32N
-    located = (df[lat].notna() & df[lon].notna()).to_numpy()
-    x = np.full(len(df), np.nan)
-    y = np.full(len(df), np.nan)
-    x[located], y[located] = _TO_UTM.transform(
-        df.loc[located, lon].to_numpy(dtype=float),
-        df.loc[located, lat].to_numpy(dtype=float),
-    )
-
-    # Quartier
-    rows = is_blank(df[q_col]).to_numpy() & located
-    if rows.any():
-        polygons = _load_quartiers(quartiers)
-        df.loc[rows, q_col] = [_find_quartier(Point(px, py), polygons)
-                               for px, py in zip(x[rows], y[rows])]
-
-    # Distances école et hôpital
-    for name, ref_df in (("dist_ecole_m", ecoles_df), ("dist_hopital_m", hopitaux_df)):
-        col = FIELDS[name]
+    for col in (de_col, dh_col):
         df[col] = pd.to_numeric(df[col], errors="coerce")
-        rows = df[col].isna().to_numpy() & located
-        if rows.any():
-            df.loc[rows, col] = _nearest_distance_m(x[rows], y[rows], ref_df)
 
+    empty = {q_col: is_blank(df[q_col]), de_col: df[de_col].isna(), dh_col: df[dh_col].isna()}
+    todo = (empty[q_col] | empty[de_col] | empty[dh_col]) & located_mask(df)
+    if not todo.any():
+        return df
+
+    computed = compute_spatial(df[todo], quartiers, ecoles_df, hopitaux_df)
+    for col, is_empty in empty.items():
+        rows = df.index[is_empty & todo]
+        df.loc[rows, col] = computed.loc[rows, col]
     return df

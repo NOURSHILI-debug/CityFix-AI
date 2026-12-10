@@ -18,28 +18,32 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT_DIR / "config" / "fields.yaml"
 ENV_PATH = ROOT_DIR / ".env"
 
-# Valeurs autorisées pour gravity_source
-GRAVITY_SOURCES = ("citizen", "ai", "max")
-
-
 def load_config(path=CONFIG_PATH):
     """Charge le fichier YAML et vérifie les valeurs essentielles."""
     with open(path, encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
-    if config["gravity_source"] not in GRAVITY_SOURCES:
-        raise ValueError(
-            f"gravity_source invalide : {config['gravity_source']!r} "
-            f"(valeurs autorisées : {', '.join(GRAVITY_SOURCES)})"
-        )
-
     # Chaque nom logique utilisé ailleurs doit exister dans "fields"
-    logical_names = list(config["optional_fields"]) + list(config["protected_fields"])
+    logical_names = (list(config["optional_fields"]) + list(config["protected_fields"])
+                     + list(config["fill_only_fields"]))
     for names in config["field_types"].values():
         logical_names += names
     unknown = [name for name in logical_names if name not in config["fields"]]
     if unknown:
         raise ValueError(f"Champs logiques inconnus dans fields.yaml : {unknown}")
+
+    # Un champ « rempli si vide » est écrit par le pipeline : il ne peut pas être protégé
+    both = set(config["fill_only_fields"]) & set(config["protected_fields"])
+    if both:
+        raise ValueError(f"Champs à la fois protégés et « remplis si vides » : {sorted(both)}")
+
+    # Gravité par défaut quand l'IA ne donne rien : 1, 2 ou 3
+    if config["gravite_fallback"] not in (1, 2, 3) or isinstance(config["gravite_fallback"], bool):
+        raise ValueError(f"gravite_fallback doit valoir 1, 2 ou 3 : {config['gravite_fallback']!r}")
+
+    # Remplissage spatial de secours par le pipeline : true ou false
+    if not isinstance(config["spatial_fill"], bool):
+        raise ValueError(f"spatial_fill doit valoir true ou false : {config['spatial_fill']!r}")
 
     # tour_statuts : uniquement des valeurs de statut connues
     known_status = set(config["status"].values())
@@ -75,20 +79,42 @@ COLUMNS = CONFIG["columns"]    # colonnes techniques : objectid, lat, lon
 load_dotenv(ENV_PATH)
 
 
-def get_arcgis_credentials():
+def get_item_id(override=None):
+    """
+    ID de l'item de la couche signalements_cityfix, par ordre de priorité :
+    option --item-id (override), puis ARCGIS_ITEM_ID dans .env, puis config/fields.yaml.
+    """
+    for value in (override, os.getenv("ARCGIS_ITEM_ID")):
+        if value and value.strip():
+            return value.strip()
+    return CONFIG["arcgis"]["item_id"]
+
+
+def display_path(path):
+    """Chemin lisible : relatif à la racine du dépôt si possible, avec des « / »."""
+    path = Path(path)
+    try:
+        return path.resolve().relative_to(ROOT_DIR).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def get_arcgis_credentials(ask_password=False):
     """
     Retourne (url, username, password) pour ArcGIS Online.
 
-    Le mot de passe est demandé avec getpass s'il n'est pas dans .env.
+    URL : ARCGIS_URL du .env, sinon arcgis.url de fields.yaml (organisation supcom).
+    Le mot de passe est demandé avec getpass s'il n'est pas dans .env, ou toujours si
+    ask_password est vrai (scripts de R1 : jamais de mot de passe lu dans un fichier).
     Ne jamais afficher ni journaliser le mot de passe.
     """
-    url = os.getenv("ARCGIS_URL") or "https://www.arcgis.com"
+    url = (os.getenv("ARCGIS_URL") or "").strip() or CONFIG["arcgis"]["url"]
 
     username = (os.getenv("ARCGIS_USERNAME") or "").strip()
     if not username:
         username = input("Nom d'utilisateur ArcGIS : ").strip()
 
-    password = os.getenv("ARCGIS_PASSWORD")
+    password = None if ask_password else os.getenv("ARCGIS_PASSWORD")
     if not password:
         password = getpass(f"Mot de passe ArcGIS pour {username} : ")
 

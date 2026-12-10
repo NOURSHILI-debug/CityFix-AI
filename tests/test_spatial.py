@@ -11,6 +11,8 @@ import pytest
 from src.config import CONFIG, COLUMNS, FIELDS
 from src.gis.spatial_analysis import (
     HOTSPOTS_FILE,
+    OUTSIDE_COLUMN,
+    compute_spatial,
     detect_hotspots,
     export_hotspots,
     fill_spatial,
@@ -190,6 +192,22 @@ def test_fill_spatial_distances_in_utm_rounded():
     assert dist_ecole == pytest.approx(haversine_m(36.85, 10.19, 36.87, 10.19), rel=0.005)
     assert dist_hopital == pytest.approx(haversine_m(36.85, 10.19, 36.86, 10.19), rel=0.005)
     assert dist_ecole == round(dist_ecole, 1)
+
+
+def test_compute_spatial_recomputes_all_and_flags_outside_points():
+    df = make_spatial_reports()
+    df.loc[4] = [None, np.nan, np.nan, np.nan, np.nan]            # sans coordonnées
+    out = compute_spatial(df, QUARTIERS, ECOLES, HOPITAUX)
+    q, de = FIELDS["quartier"], FIELDS["dist_ecole_m"]
+
+    # Valeurs existantes ignorées : tout est recalculé (ligne 0 : "Existant" -> "Nord")
+    assert out[q].tolist()[:4] == ["Nord", "Sud", "Sud", "Nord"]
+    assert out[OUTSIDE_COLUMN].tolist() == [False, False, True, False, False]   # 2 : hors zone
+    assert out.loc[0, de] != 12.3 and out.loc[0, de] == round(out.loc[0, de], 1)
+    # Sans coordonnées : rien de calculé
+    assert pd.isna(out.loc[4, q]) and pd.isna(out.loc[4, de])
+    # df n'est pas modifié
+    assert df.loc[0, q] == "Existant"
 
 
 def test_fill_spatial_outside_point_gets_nearest_quartier(tmp_path):

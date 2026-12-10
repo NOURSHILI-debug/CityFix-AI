@@ -6,8 +6,13 @@
 
 # Couche principale éditable (avec photos en pièces jointes)
 arcgis:
+  # Organisation ArcGIS Online (remplacée par ARCGIS_URL du .env s'il est rempli)
+  url: https://supcom.maps.arcgis.com
+  # Remplacé par ARCGIS_ITEM_ID (.env), lui-même remplacé par l'option --item-id
   item_id: c152c15341d844808844a03305f969c2
   layer_title: signalements_cityfix
+  # Propriétaire de la couche (droits d'écriture), cité si l'écriture est refusée
+  owner: Ines
   # Vue publique en LECTURE SEULE : ne jamais écrire dedans
   public_view_title: signalements_public
   # Dossier où chercher les couches de référence (par titre)
@@ -26,9 +31,9 @@ reference_layers:
   quartiers:                   # 15 polygones
     item_id: 603092ea59bd4b5db98f1f15743bfb98
     title: quartiers
-    # Pas de champ "nom" dans cette couche : check_arcgis.py affiche ses champs
-    # et le champ retenu. Mettre ici le bon nom une fois confirmé.
-    name_field: [name, nom, NAME, Nom, name_fr, quartier]
+    # Pas de champ "nom" dans cette couche : le nom est dans "quartier"
+    # (confirmé par check_arcgis.py ; "nom_ar" = nom en arabe)
+    name_field: quartier
   ecoles:                      # points, marge de 3 km autour de la zone
     item_id: 9add7330222c41d080e64e3001996c99
     title: ecoles
@@ -49,8 +54,7 @@ fields:
   date_resolution: date_resolution           # Date, UTC - ne jamais modifier
   categorie_ia: categorie_ia                 # IA (R3/R4), même domaine que categorie
   confiance_ia: confiance_ia                 # Double 0-1
-  gravite: gravite                           # Integer 1-3, citoyen - ne jamais modifier
-  gravite_ia: gravite_ia                     # Integer 1-3, IA - DEMANDÉ, peut ne pas exister
+  gravite: gravite                           # Integer 1-3, champ unique : rempli par le pipeline SEULEMENT s'il est vide
   score_priorite: score_priorite             # Double, calculé par R4
   statut: statut                             # modifié par les agents terrain uniquement
   quartier: quartier                         # rempli par R1
@@ -64,17 +68,21 @@ fields:
   type_dechets: type_dechets
 
 # Champs demandés mais peut-être absents de la couche : ignorer s'ils manquent
-optional_fields: [gravite_ia, hotspot, ordre_tournee]
+optional_fields: [hotspot, ordre_tournee]
 
 # Champs que R4 ne modifie JAMAIS (statut, date de résolution, champs citoyens)
 # update_reports refuse toute mise à jour qui les contient
 protected_fields: [statut, date_resolution, categorie, description, date_signalement,
-                   gravite, taille_nid_de_poule, danger_usagers, type_dechets]
+                   taille_nid_de_poule, danger_usagers, type_dechets]
+
+# Champs remplis SEULEMENT s'ils sont vides : une valeur existante n'est jamais écrasée
+# (vérifié par le pipeline, puis par update_reports sur l'état actuel de la couche)
+fill_only_fields: [gravite]
 
 # Types des champs (noms logiques), pour convertir les exports locaux
 field_types:
   dates: [date_signalement, date_resolution]
-  integers: [gravite, gravite_ia, hotspot, ordre_tournee]
+  integers: [gravite, hotspot, ordre_tournee]
   doubles: [confiance_ia, score_priorite, dist_ecole_m, dist_hopital_m]
 
 # Colonnes techniques ajoutées par le code (pas des champs de la couche)
@@ -105,15 +113,27 @@ sim:
 # Projection métrique pour distances et hotspots : UTM 32N
 crs_metric: 32632
 
+# quartier, dist_ecole_m, dist_hopital_m : remplis par le script de R1
+# scripts/R1/jointure_2_2.py (tâche 2.2), à lancer AVANT le pipeline.
+# false : le pipeline ne les écrit JAMAIS (champs protégés pour lui) ; s'ils sont vides,
+#         il affiche « Lancez d'abord python scripts/R1/jointure_2_2.py --vides ».
+# true  : secours, le pipeline remplit lui-même les valeurs vides (fill_spatial, même méthode).
+spatial_fill: false
+
 # Paramètres des hotspots (DBSCAN)
 hotspot:
   eps_m: 250
   min_samples: 8
   window_days: 30
 
-# Source de la gravité G du score : citizen | ai | max
-# (gravité IA pas encore validée -> citizen par défaut)
-gravity_source: citizen
+# Gravité (champ unique gravite, 1-3, pas de question dans le formulaire) :
+# si elle est VIDE, le pipeline la remplit avec la gravité IA de la meilleure détection,
+# ou avec cette valeur quand elle est DÉFINITIVE : aucune photo jointe, ou photo analysée
+# sans détection. Photo pas encore analysée (poids absents, --limit, erreur) : gravite reste
+# vide (« en attente de l'IA ») et le score utilise cette valeur sans l'écrire.
+# Une gravité existante n'est JAMAIS écrasée (les 400 points [SIM] gardent la leur).
+# confiance_ia vide ou 0 => la gravité ne vient pas de l'IA. Le score utilise gravite.
+gravite_fallback: 2
 
 # Tournée d'intervention : les tour_size meilleurs scores parmi ces statuts
 # (EN_COURS est déjà attribué à un agent, donc exclu)

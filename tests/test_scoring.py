@@ -12,7 +12,6 @@ from src.prioritization.scoring import (
     a_component,
     g_component,
     p_component,
-    pick_gravity,
     priority_score,
     score_dataframe,
 )
@@ -105,27 +104,6 @@ def test_score_invalid_gravity_treated_as_1(caplog):
     assert "Gravité invalide" in caplog.text
 
 
-# ---------- Choix de la gravité ----------
-
-def test_pick_gravity_sources():
-    row = {FIELDS["gravite"]: 1, FIELDS["gravite_ia"]: 3}
-    assert pick_gravity(row, "citizen") == 1
-    assert pick_gravity(row, "ai") == 3
-    assert pick_gravity(row, "max") == 3
-
-
-def test_pick_gravity_ai_falls_back_to_citizen():
-    assert pick_gravity({FIELDS["gravite"]: 2, FIELDS["gravite_ia"]: None}, "ai") == 2
-    # Champ gravite_ia absent de la couche
-    assert pick_gravity({FIELDS["gravite"]: 2}, "ai") == 2
-    assert pick_gravity({FIELDS["gravite"]: 2}, "max") == 2
-
-
-def test_pick_gravity_unknown_source():
-    with pytest.raises(ValueError):
-        pick_gravity({FIELDS["gravite"]: 2}, "moyenne")
-
-
 # ---------- Score sur un DataFrame ----------
 
 def make_reports():
@@ -142,7 +120,7 @@ def make_reports():
 
 def test_resolved_rows_not_rescored():
     df = make_reports()
-    scores = score_dataframe(df, NOW, "citizen")[FIELDS["score_priorite"]].tolist()
+    scores = score_dataframe(df, NOW)[FIELDS["score_priorite"]].tolist()
 
     assert scores[0] == 100.0      # ouvert : calculé
     assert scores[1] == 13.2       # ouvert : recalculé malgré l'ancienne valeur
@@ -155,14 +133,31 @@ def test_resolved_rows_not_rescored():
 def test_score_dataframe_without_optional_columns():
     # Pas de colonnes hotspot ni score_priorite : H = 0, la colonne est créée
     df = make_reports().drop(columns=[FIELDS["hotspot"], FIELDS["score_priorite"]])
-    scores = score_dataframe(df, NOW, "citizen")[FIELDS["score_priorite"]]
+    scores = score_dataframe(df, NOW)[FIELDS["score_priorite"]]
     assert scores.iloc[0] == 80.0  # 100 × (0,40 + 0,25 + 0 + 0,15)
     assert scores.iloc[2:].isna().all()
 
 
-def test_score_dataframe_gravity_source_ai():
+def test_score_dataframe_empty_gravity_in_calculation_only(caplog):
+    df = make_reports()
+    df[FIELDS["gravite"]] = pd.array([None, 1, 3, 3], dtype="Int64")
+
+    # Gravité vide comptée 2 dans le calcul : 100 × (0,40 × 0,66 + 0,25 + 0,20 + 0,15) = 86,4
+    scored = score_dataframe(df, NOW, empty_gravity=2)
+    assert scored[FIELDS["score_priorite"]].iloc[0] == 86.4
+    assert pd.isna(scored[FIELDS["gravite"]].iloc[0])          # jamais écrite
+
+    # Sans empty_gravity : traitée comme 1, avec un avertissement
+    with caplog.at_level(logging.WARNING):
+        assert score_dataframe(df, NOW)[FIELDS["score_priorite"]].iloc[0] == 73.2
+    assert "Gravité invalide" in caplog.text
+
+
+def test_score_dataframe_uses_gravite_field():
+    # Même signalement, seule la gravité change : G = 0,33 -> 1 (écart 100 × 0,40 × 0,67 = 26,8)
     df = make_reports()
     df[FIELDS["gravite"]] = 1
-    df[FIELDS["gravite_ia"]] = 3
-    scored = score_dataframe(df, NOW, "ai")
-    assert scored[FIELDS["score_priorite"]].iloc[0] == 100.0
+    low = score_dataframe(df, NOW)[FIELDS["score_priorite"]].iloc[0]
+    df[FIELDS["gravite"]] = 3
+    high = score_dataframe(df, NOW)[FIELDS["score_priorite"]].iloc[0]
+    assert (low, high) == (73.2, 100.0)

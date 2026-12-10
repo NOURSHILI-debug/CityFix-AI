@@ -168,6 +168,18 @@ def is_missing(value):
         return False
 
 
+def same_value(old, new):
+    """Deux valeurs sont-elles identiques ? (vides égaux, nombres à 1e-6 près, sinon texte)"""
+    if is_missing(old) and is_missing(new):
+        return True
+    if is_missing(old) or is_missing(new):
+        return False
+    try:
+        return abs(float(old) - float(new)) < 1e-6
+    except (TypeError, ValueError):
+        return str(old) == str(new)
+
+
 def json_value(value):
     """Valeur pandas/numpy -> valeur JSON (vide -> None, numpy -> Python, date -> ISO)."""
     if is_missing(value):

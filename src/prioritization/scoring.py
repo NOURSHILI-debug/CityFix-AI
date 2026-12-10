@@ -2,7 +2,7 @@
 Score de priorité CityFix-AI (charte du projet), fonctions pures sans ArcGIS.
 
 score = 100 × (0,40·G + 0,25·P + 0,20·H + 0,15·A)
-- G : gravité 1/2/3 -> 0,33 / 0,66 / 1
+- G : gravité 1/2/3 (champ unique gravite) -> 0,33 / 0,66 / 1
 - P : proximité école ou hôpital (1 sous 200 m, 0 au-delà de 1000 m, linéaire entre)
 - H : hotspot (0 ou 1)
 - A : ancienneté, jours / 30, maximum 1
@@ -13,7 +13,7 @@ import logging
 import numpy as np
 import pandas as pd
 
-from src.config import CONFIG, FIELDS, GRAVITY_SOURCES
+from src.config import FIELDS
 from src.data.preprocessing import is_missing as _is_missing
 from src.data.preprocessing import open_mask, to_utc_timestamp
 
@@ -102,41 +102,23 @@ def priority_score(gravite, dist_ecole_m, dist_hopital_m, hotspot, date_signalem
     return round(min(max(score, 0.0), 100.0), 1)
 
 
-def pick_gravity(row, source):
+def score_dataframe(df, now=None, empty_gravity=None):
     """
-    Choisit la gravité utilisée pour G.
-
-    - citizen : gravité saisie par le citoyen ;
-    - ai      : gravité IA, ou citoyenne si l'IA est vide ;
-    - max     : la plus grande des deux gravités valides.
-    """
-    citizen = row.get(FIELDS["gravite"])
-    if source == "citizen":
-        return citizen
-
-    ai = row.get(FIELDS["gravite_ia"])  # None si le champ n'existe pas encore
-    if source == "ai":
-        return citizen if _is_missing(ai) else ai
-
-    if source == "max":
-        values = [_to_int_or_none(v) for v in (citizen, ai)]
-        values = [v for v in values if v in G_VALUES]
-        return max(values) if values else citizen
-
-    raise ValueError(f"Source de gravité inconnue : {source!r} ({', '.join(GRAVITY_SOURCES)})")
-
-
-def score_dataframe(df, now=None, gravity_source=None):
-    """
-    Ajoute la colonne score_priorite au DataFrame (copie).
+    Ajoute la colonne score_priorite au DataFrame (copie), avec la gravité du champ gravite.
 
     Seuls les signalements ouverts (statut <> RESOLU) sont recalculés ;
     les signalements résolus gardent leur valeur existante.
+    empty_gravity : gravité utilisée DANS LE CALCUL quand gravite est vide (le pipeline passe
+    gravite_fallback pour les gravités en attente de l'IA) ; la colonne gravite n'est jamais
+    modifiée. None : une gravité vide est traitée comme 1, avec un avertissement.
     """
-    if gravity_source is None:
-        gravity_source = CONFIG["gravity_source"]
-    if gravity_source not in GRAVITY_SOURCES:
-        raise ValueError(f"gravity_source invalide : {gravity_source!r}")
+    grav_col = FIELDS["gravite"]
+
+    def gravity(row):
+        value = row.get(grav_col)
+        if empty_gravity is not None and _is_missing(value):
+            return empty_gravity
+        return value
 
     # Même instant de référence pour toutes les lignes
     now = pd.Timestamp.now(tz="UTC") if now is None else to_utc_timestamp(now)
@@ -151,7 +133,7 @@ def score_dataframe(df, now=None, gravity_source=None):
     if mask.any():
         df.loc[mask, col] = df.loc[mask].apply(
             lambda row: priority_score(
-                pick_gravity(row, gravity_source),
+                gravity(row),
                 row.get(FIELDS["dist_ecole_m"]),
                 row.get(FIELDS["dist_hopital_m"]),
                 row.get(FIELDS["hotspot"]),  # absent -> H = 0 (v0 de la charte)
