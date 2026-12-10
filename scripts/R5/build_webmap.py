@@ -151,11 +151,12 @@ def couche_operationnelle(identifiant, titre, url, item_id=None, renderer=None, 
     return couche
 
 
-def construire_webmap(sources, centre_lonlat, echelle=40000, champs=None):
+def construire_webmap(sources, centre_lonlat, echelle=40000, champs=None, etendue=None):
     """
     Assemble le JSON de la Web Map.
     `sources` : dict nom -> (url, item_id) pour signalements, limites_zone, quartiers, ecoles, hopitaux.
     `champs` : dict nom -> liste des champs réels de chaque couche (facultatif, sert aux étiquettes et popups).
+    `etendue` : [[xmin, ymin], [xmax, ymax]] en WGS84 pour la vue initiale (sinon carré autour du centre).
     """
     champs = champs or {}
     statut = FIELDS["statut"]
@@ -213,7 +214,16 @@ def construire_webmap(sources, centre_lonlat, echelle=40000, champs=None):
         filtre=f"{statut} <> '{resolu}' OR {statut} IS NULL",
     ))
 
-    x, y = vers_web_mercator(*centre_lonlat)
+    # Vue initiale : une ÉTENDUE (comme Map Viewer), pas un point + échelle.
+    # Avec un point, le widget carte de Dashboards zoome à l'infini et la carte reste vide.
+    if etendue:
+        (xmin, ymin), (xmax, ymax) = etendue
+        xmin, ymin = vers_web_mercator(xmin, ymin)
+        xmax, ymax = vers_web_mercator(xmax, ymax)
+    else:
+        x, y = vers_web_mercator(*centre_lonlat)
+        demi = echelle / 8  # environ 5 km de part et d'autre pour 1:40 000
+        xmin, ymin, xmax, ymax = x - demi, y - demi, x + demi, y + demi
     return {
         "operationalLayers": couches,
         "baseMap": {
@@ -229,8 +239,8 @@ def construire_webmap(sources, centre_lonlat, echelle=40000, champs=None):
         },
         "spatialReference": {"wkid": 102100, "latestWkid": 3857},
         "initialState": {"viewpoint": {
-            "scale": echelle,
-            "targetGeometry": {"x": x, "y": y, "spatialReference": {"wkid": 102100}},
+            "targetGeometry": {"xmin": xmin, "ymin": ymin, "xmax": xmax, "ymax": ymax,
+                               "spatialReference": {"wkid": 102100, "latestWkid": 3857}},
         }},
         "authoringApp": "CityFix-AI R5 build_webmap.py",
         "authoringAppVersion": "1.0",
@@ -298,7 +308,7 @@ def main():
 
     gis = connect()
     sources, centre, etendue, champs = collecter_sources(gis)
-    webmap = construire_webmap(sources, centre, champs=champs)
+    webmap = construire_webmap(sources, centre, champs=champs, etendue=etendue)
 
     SORTIE_JSON.parent.mkdir(parents=True, exist_ok=True)
     SORTIE_JSON.write_text(json.dumps(webmap, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -309,6 +319,7 @@ def main():
 
     proprietes = {
         "title": TITRE_CARTE, "type": "Web Map", "snippet": RESUME, "tags": ",".join(TAGS),
+        "typeKeywords": "ArcGIS API for JavaScript,ArcGIS Online,Explorer Web Map,Map,Online Map,Web Map",
         "description": RESUME + " Carte créée par R5 (pilotage et visualisation).",
         "extent": etendue, "text": json.dumps(webmap),
     }

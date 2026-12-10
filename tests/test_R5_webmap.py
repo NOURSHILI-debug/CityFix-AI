@@ -68,3 +68,12 @@ def test_web_mercator():
     assert y == pytest.approx(0, abs=1e-6)
     x, _ = build_webmap.vers_web_mercator(10.19, 36.87)
     assert x == pytest.approx(1134330, rel=1e-3)
+
+
+def test_vue_initiale_est_une_etendue():
+    # Un point + échelle laisse la carte vide dans Dashboards : il faut une étendue
+    etendue = [[10.11, 36.84], [10.24, 36.98]]
+    for args in ({}, {"etendue": etendue}):
+        cible = build_webmap.construire_webmap(SOURCES, (10.19, 36.87), **args)["initialState"]["viewpoint"]["targetGeometry"]
+        assert cible["xmin"] < cible["xmax"] and cible["ymin"] < cible["ymax"]
+        assert "x" not in cible
