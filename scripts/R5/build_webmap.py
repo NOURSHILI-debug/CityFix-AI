@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from src.config import CONFIG, FIELDS, ROOT_DIR  # noqa: E402
+from src.config import CONFIG, FIELDS, ROOT_DIR, reference_name_candidates  # noqa: E402
 
 TITRE_CARTE = "CityFix AI - Carte des signalements"
 RESUME = "Signalements urbains de la zone pilote Ariana Ville + Raoued : couleur = score de priorité, taille = gravité."
@@ -160,6 +160,22 @@ def couche_operationnelle(identifiant, titre, url, item_id=None, renderer=None, 
     return couche
 
 
+def champ_nom(champs_couche, candidats):
+    """
+    Champ de nom d'une couche de référence (même règle que find_name_field de R4) :
+    premier candidat présent avec la casse exacte, puis sans tenir compte de la casse ;
+    à défaut (champs inconnus), le premier candidat.
+    """
+    for candidat in candidats:
+        if candidat in champs_couche:
+            return candidat
+    minuscules = {c.lower(): c for c in champs_couche}
+    for candidat in candidats:
+        if candidat.lower() in minuscules:
+            return minuscules[candidat.lower()]
+    return candidats[0]
+
+
 def construire_webmap(sources, centre_lonlat, echelle=40000, champs=None, etendue=None):
     """
     Assemble le JSON de la Web Map.
@@ -170,9 +186,8 @@ def construire_webmap(sources, centre_lonlat, echelle=40000, champs=None, etendu
     champs = champs or {}
     statut = FIELDS["statut"]
     resolu = CONFIG["status"]["resolved"]
-    # Champ d'étiquette des quartiers : « quartier » s'il existe, sinon le champ de nom de fields.yaml
-    champs_quartiers = champs.get("quartiers") or []
-    nom_ref = "quartier" if "quartier" in champs_quartiers else CONFIG.get("reference_name_field", "nom")
+    # Champ d'étiquette des quartiers : premier candidat de fields.yaml (name_field) présent dans la couche
+    nom_ref = champ_nom(champs.get("quartiers") or [], reference_name_candidates("quartiers"))
     champs_signalements = champs.get("signalements")
 
     couches = []
@@ -263,24 +278,27 @@ def construire_webmap(sources, centre_lonlat, echelle=40000, champs=None, etendu
 
 def collecter_sources(gis):
     """URL et item ID des couches de l'équipe (lecture seule)."""
-    from src.gis.arcgis_client import find_item_by_title
+    from src.gis.arcgis_client import first_layer, get_reference_item
 
     item = gis.content.get(CONFIG["arcgis"]["item_id"])
     if item is None:
         raise LookupError("Couche signalements_cityfix introuvable (item_id de config/fields.yaml).")
-    sources = {"signalements": (item.layers[0].url, item.id)}
-    champs = {"signalements": [c["name"] for c in item.layers[0].properties.fields]}
+    couche = first_layer(item)
+    sources = {"signalements": (couche.url, item.id)}
+    champs = {"signalements": [c["name"] for c in couche.properties.fields]}
     etendue = item.extent  # [[xmin, ymin], [xmax, ymax]] en WGS84
 
-    for cle, titre in CONFIG["reference_layers"].items():
+    # Couches de référence : par item_id puis par titre (fonctions R4, format de fields.yaml)
+    for cle in CONFIG["reference_layers"]:
         try:
-            ref = find_item_by_title(gis, titre)
-            sources[cle] = (ref.layers[0].url, ref.id)
-            champs[cle] = [c["name"] for c in ref.layers[0].properties.fields]
+            ref = get_reference_item(gis, cle)
+            ref_couche = first_layer(ref)
+            sources[cle] = (ref_couche.url, ref.id)
+            champs[cle] = [c["name"] for c in ref_couche.properties.fields]
             if cle == "limites_zone" and ref.extent:
                 etendue = ref.extent
-        except LookupError as erreur:
-            print(f"Attention : couche de référence « {titre} » ignorée : {erreur}")
+        except Exception as erreur:  # couche facultative : la carte se construit sans elle
+            print(f"Attention : couche de référence « {cle} » ignorée : {erreur}")
 
     (xmin, ymin), (xmax, ymax) = etendue
     centre = ((xmin + xmax) / 2, (ymin + ymax) / 2)

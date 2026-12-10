@@ -80,3 +80,10 @@ def test_vue_initiale_est_une_etendue():
         cible = build_webmap.construire_webmap(SOURCES, (10.19, 36.87), **args)["initialState"]["viewpoint"]["targetGeometry"]
         assert cible["xmin"] < cible["xmax"] and cible["ymin"] < cible["ymax"]
         assert "x" not in cible
+
+
+def test_champ_nom_suit_les_candidats_de_la_config():
+    # casse exacte d'abord, puis sans casse, sinon le premier candidat
+    assert build_webmap.champ_nom(["NAME", "quartier"], ["name", "quartier"]) == "quartier"
+    assert build_webmap.champ_nom(["NAME"], ["name", "quartier"]) == "NAME"
+    assert build_webmap.champ_nom([], ["name", "quartier"]) == "name"
