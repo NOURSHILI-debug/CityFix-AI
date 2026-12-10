@@ -1,0 +1,108 @@
+# =====================================================
+# Configuration centrale CityFix-AI (R4 - analyse et automatisation)
+# Tout le code lit les noms de champs ICI, jamais en dur.
+# Chargée par src/config.py.
+# =====================================================
+
+# Couche principale éditable (avec photos en pièces jointes)
+arcgis:
+  item_id: c152c15341d844808844a03305f969c2
+  layer_title: signalements_cityfix
+  # Vue publique en LECTURE SEULE : ne jamais écrire dedans
+  public_view_title: signalements_public
+  # Dossier où chercher les couches de référence (par titre)
+  folder: CityFix
+
+# Couches de référence (titres dans le dossier CityFix)
+reference_layers:
+  limites_zone: limites_zone   # limite de la zone Ariana Ville + Raoued
+  quartiers: quartiers         # 15 polygones
+  ecoles: ecoles               # points, marge de 3 km autour de la zone
+  hopitaux: hopitaux           # points, marge de 3 km autour de la zone
+# Champ contenant le nom dans les couches de référence
+reference_name_field: nom      # TODO confirmer avec R1
+
+# Nom logique -> nom réel dans la couche (identiques pour l'instant)
+fields:
+  categorie: categorie                       # citoyen : POTHOLE / ROAD_CRACK / WASTE
+  description: description
+  date_signalement: date_signalement         # Date, stockée en UTC
+  date_resolution: date_resolution           # Date, UTC - ne jamais modifier
+  categorie_ia: categorie_ia                 # IA (R3/R4), même domaine que categorie
+  confiance_ia: confiance_ia                 # Double 0-1
+  gravite: gravite                           # Integer 1-3, citoyen - ne jamais modifier
+  gravite_ia: gravite_ia                     # Integer 1-3, IA - DEMANDÉ, peut ne pas exister
+  score_priorite: score_priorite             # Double, calculé par R4
+  statut: statut                             # modifié par les agents terrain uniquement
+  quartier: quartier                         # rempli par R1
+  dist_ecole_m: dist_ecole_m                 # mètres, R1 (UTM 32N), arrondi 0,1 m
+  dist_hopital_m: dist_hopital_m             # mètres, R1 (UTM 32N), arrondi 0,1 m
+  hotspot: hotspot                           # Integer 0/1 - DEMANDÉ
+  ordre_tournee: ordre_tournee               # Integer - DEMANDÉ
+  # Champs citoyens conditionnels (ne jamais modifier)
+  taille_nid_de_poule: taille_nid_de_poule
+  danger_usagers: danger_usagers
+  type_dechets: type_dechets
+
+# Champs demandés mais peut-être absents de la couche : ignorer s'ils manquent
+optional_fields: [gravite_ia, hotspot, ordre_tournee]
+
+# Champs que R4 ne modifie JAMAIS (statut, date de résolution, champs citoyens)
+# update_reports refuse toute mise à jour qui les contient
+protected_fields: [statut, date_resolution, categorie, description, date_signalement,
+                   gravite, taille_nid_de_poule, danger_usagers, type_dechets]
+
+# Types des champs (noms logiques), pour convertir les exports locaux
+field_types:
+  dates: [date_signalement, date_resolution]
+  integers: [gravite, gravite_ia, hotspot, ordre_tournee]
+  doubles: [confiance_ia, score_priorite, dist_ecole_m, dist_hopital_m]
+
+# Colonnes techniques ajoutées par le code (pas des champs de la couche)
+columns:
+  objectid: objectid
+  lat: lat
+  lon: lon
+  cluster_id: cluster_id   # numéro de hotspot DBSCAN (-1 = aucun)
+
+# Domaine des catégories (identique pour categorie et categorie_ia)
+categories: [POTHOLE, ROAD_CRACK, WASTE]
+
+# Valeurs du statut
+status:
+  new: NOUVEAU
+  in_progress: EN_COURS
+  resolved: RESOLU
+  default: NOUVEAU
+# Signalement ouvert = non résolu
+open_filter: "statut <> 'RESOLU'"
+
+# 400 points simulés dans la couche réelle
+sim:
+  prefix: "[SIM] Signalement simule"
+  # En SQL ArcGIS, [SIM] est une classe de caractères : "_" remplace "["
+  sql_filter: "description LIKE '_SIM] Signalement simule%'"
+
+# Projection métrique pour distances et hotspots : UTM 32N
+crs_metric: 32632
+
+# Paramètres des hotspots (DBSCAN)
+hotspot:
+  eps_m: 250
+  min_samples: 8
+  window_days: 30
+
+# Source de la gravité G du score : citizen | ai | max
+# (gravité IA pas encore validée -> citizen par défaut)
+gravity_source: citizen
+
+# Tournée d'intervention : les tour_size meilleurs scores parmi ces statuts
+# (EN_COURS est déjà attribué à un agent, donc exclu)
+tour_statuts: [NOUVEAU]
+tour_size: 10
+
+# Dépôt de départ de la tournée : Mairie d'Ariana
+depot:
+  name: Mairie d'Ariana   # TODO confirm
+  lat: 36.8625            # TODO confirm
+  lon: 10.1956            # TODO confirm

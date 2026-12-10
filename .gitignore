@@ -22,6 +22,15 @@ data/raw/**
 data/processed/**
 !data/sample/README.md
 
+# R4 backups taken before any write to ArcGIS
+data/backups/
+
+# Local test photos for the offline pipeline (never pushed to GitHub)
+data/sample/photos/
+
+# Real photos (and their labels.csv) used to evaluate R3's model
+data/real_photos/
+
 # Model artifacts
 *.pt
 *.pth
@@ -41,3 +50,7 @@ logs/
 # Operating system files
 .DS_Store
 Thumbs.db
+
+# R3 local test outputs
+results/R3/predictions/
+test*.jpg

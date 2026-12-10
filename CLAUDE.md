@@ -1,0 +1,148 @@
+# CityFix-AI: project memory
+
+ArcGIS Online prototype for urban incident reporting in **Ariana Ville + Raoued (Tunisia)**.
+A citizen report with a photo is classified by AI, gets a priority score, and appears on a map and a dashboard.
+Charter: `docs/Charte_CityFix_AI.pdf`. University project (TER IDS).
+
+## Team / roles
+| Role | Who | Scope |
+|---|---|---|
+| R1 | Ines | Data: layers, schema, `quartier` and distance fields |
+| R2 | Sourour | Collection: Survey123 form, Field Maps |
+| R3 | Nesrine | AI: `classify.py`, model, evaluation |
+| R4 | Nour (this branch) | Analysis & pipeline: scoring, hotspots, routing, automation |
+| R5 | Amine | Lead; Web Map & dashboard |
+
+Branch `feature/R4-analysis`, created from `origin/feature/R3-ai-module`.
+**Do NOT modify R3's files**: `classify.py`, `docs/R3/`, `results/R3/training/`, `results/R3/evaluation/`,
+and the dataset scripts (`scripts/merge_datasets.py`, `validate_dataset.py`, `analyze_box_errors.py`,
+`fix_dataset_boxes.py`, `inspect_*.py`).
+Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
+
+## ArcGIS layers
+- **One central editable hosted layer** `signalements_cityfix`, item ID `c152c15341d844808844a03305f969c2`, with photo attachments.
+- `signalements_public` is a **read-only view: never write to it**.
+- Reference layers in the `CityFix` folder, found **by title**: `limites_zone`, `quartiers` (15 polygons),
+  `ecoles`, `hopitaux` (points, with a 3 km margin around the zone).
+
+## Fields of `signalements_cityfix`
+| Field | Type | Owner / notes |
+|---|---|---|
+| `categorie` | POTHOLE / ROAD_CRACK / WASTE | citizen |
+| `description` | Text | citizen |
+| `date_signalement`, `date_resolution` | Date, stored in UTC | |
+| `categorie_ia` | same domain as `categorie` | R3/R4 |
+| `confiance_ia` | Double 0–1 | R3/R4 |
+| `gravite` | Integer 1–3 | citizen |
+| `gravite_ia` | Integer 1–3 | AI. REQUESTED, may not exist yet |
+| `score_priorite` | Double | R4 |
+| `statut` | NOUVEAU / EN_COURS / RESOLU, default NOUVEAU | changed by field agents |
+| `quartier` | Text | R1 |
+| `dist_ecole_m`, `dist_hopital_m` | Double, metres | R1, computed in UTM 32N (EPSG:32632), rounded to 0.1 m |
+| `hotspot` | Integer 0/1 | R4. REQUESTED |
+| `ordre_tournee` | Integer | R4. REQUESTED |
+| `taille_nid_de_poule`, `danger_usagers`, `type_dechets` | conditional citizen fields | citizen |
+
+- Optional (REQUESTED) fields `gravite_ia`, `hotspot`, `ordre_tournee`: code must work when they are missing.
+- R1 fills `quartier` and the distances with her script `jointure_2_2.py --vides` (may later land in `scripts/R1/`).
+- **Open report** = `statut <> 'RESOLU'`.
+- **400 simulated points**: `description` starts with `[SIM]`. In ArcGIS SQL `[SIM]` is a character class,
+  so the filter must be `description LIKE '_SIM] Signalement simule%'`.
+- Charter lists "Graffitis et tags" as a category, but the layer domain is only POTHOLE / ROAD_CRACK / WASTE.
+
+## Config: never hard-code field names
+- `config/fields.yaml` is the single source of field names (logical → real; identical today), status values,
+  SIM filter, item ID, reference layer titles, CRS, hotspot params, `gravity_source`, depot.
+- Load it via `src/config.py`: `from src.config import CONFIG, FIELDS, COLUMNS, get_arcgis_credentials`.
+  Use `FIELDS["statut"]`, never the literal `"statut"`.
+- Credentials: `.env` (template `.env.example`: `ARCGIS_URL`, `ARCGIS_USERNAME`). If `ARCGIS_PASSWORD` is unset,
+  `get_arcgis_credentials()` asks with `getpass`.
+
+## Dates
+- All Python dates are **timezone-aware UTC**. ArcGIS returns dates as **epoch milliseconds in UTC**.
+
+## AI: `classify.py` (R3, do not edit)
+- `classify(photo_path)` returns a **LIST** of detections, possibly **empty**. Each detection is a dict with
+  `categorie_ia`, `confiance_ia`, `gravite`, `bbox` (plus aliases `class_id`, `categorie`, `confiance`:
+  **never write aliases to ArcGIS**). The pipeline must pick one detection per photo.
+- The detection's `gravite` is the **AI** gravity → goes to `gravite_ia` (if the field exists), **never** to the citizen `gravite`.
+- Loads the YOLO model **at import** (slow, needs the weights) and writes an annotated image to
+  `results/R3/predictions/` on each call (git-ignored). Raises `FileNotFoundError` if the photo is missing.
+- Classes: ROAD_CRACK, POTHOLE, WASTE (identical to the layer domain). Test precision ≈ 66 %. The gravity heuristic (box area) is not validated.
+
+## Priority score (charter)
+`score = 100 × (0.40·G + 0.25·P + 0.20·H + 0.15·A)`
+- G = 0.33 / 0.66 / 1.0 for gravite 1 / 2 / 3; empty or invalid → treated as 1 with a warning
+  (citizen `gravite` by default; `gravity_source: citizen | ai | max` in config; AI gravity not validated yet).
+- P = 1 if min(dist_ecole_m, dist_hopital_m) ≤ 200, 0 if ≥ 1000, linear in between.
+- H = hotspot (0/1). A = min(age_days / 30, 1).
+- Hotspots: DBSCAN, `eps_m: 250`, `min_samples: 8`, `window_days: 30` (config).
+- Routing depot: Ariana city hall, approx. lat 36.8625, lon 10.1956 (to confirm). Routing and public portal are droppable if late (charter).
+
+## Rules
+- **Never edit** `statut`, `date_resolution` or citizen fields.
+- **Always back up before writing** to ArcGIS (`data/backups/`, git-ignored).
+- **Never print or log passwords.**
+- Code style: simple Python, comments in French.
+
+## Modules (R4)
+- `src/data/preprocessing.py`: `load_reports_local`, `to_utc_series`, `to_utc_timestamp` (datetime / Timestamp / epoch ms),
+  `open_mask(df)` (statut <> RESOLU; an empty statut counts as open).
+- `src/prioritization/scoring.py`: pure functions `g_component`, `p_component`, `a_component`, `priority_score`,
+  `pick_gravity`, `score_dataframe` (rescores open reports only; resolved keep their value). Weights are constants at the top.
+- `src/gis/spatial_analysis.py`: `haversine_m`, `detect_hotspots` (DBSCAN haversine on open reports of the last
+  `window_days`; adds `hotspot` 0/1 and `cluster_id`, -1 = none), `hotspot_summary`,
+  `fill_spatial` (fills only EMPTY quartier/distances, R1's method: UTM 32N, 0.1 m, nearest quartier if outside).
+- Order: `detect_hotspots` → `score_dataframe` (the score reads the hotspot column).
+- `src/gis/arcgis_client.py` (ArcGIS API for Python): `connect()`, `get_layer(gis, item_id=None)`,
+  `find_item_by_title` / `find_layer_by_title` (exact title, only the user's and their groups' items; error if 0 or >1),
+  `layer_field_names`, `count_features`, `fetch_reports` (out_sr 4326, UTC dates), `fetch_reference`
+  (points → lat/lon; quartiers → shapely `geometry` column, usable directly by `fill_spatial`), `download_photo`,
+  `count_reports_with_photos`, `backup_layer`, `update_reports`.
+- `update_reports` refuses `protected_fields` (config) and views (`signalements_public`), drops fields missing from
+  the layer with a warning, always backs up to `data/backups/` first, sends batches of 100 with `rollback_on_failure=False`.
+- `scripts/check_arcgis.py`: READ-ONLY check of the live layer (fields vs config, counts, empty spatial fields,
+  reference layers, photos). Never add writes to it.
+- `tests/test_arcgis_client.py` uses fake layer objects: no network needed.
+- `src/pipeline/pipeline.py` `run(...)` + CLI `scripts/run_pipeline.py` (flags: `--dry-run`, `--offline PATH`,
+  `--limit N` = max photos sent to the AI, `--only-sim`/`--only-real`, `--gravity-source`, `--no-spatial-fill`):
+  load → AI → spatial → hotspots → score → send ONLY changed fields → summary. Logs: console + `logs/pipeline.log`.
+  - AI: reports with an image attachment AND empty `categorie_ia` AND empty `confiance_ia`
+    (no detection → `categorie_ia` None, `confiance_ia` 0, which marks the photo as done). Best = max `confiance_ia`.
+    `classify` is imported lazily, only if there is a photo; missing weights → warning, step skipped.
+  - Spatial: if `scripts/R1/jointure_2_2.py` exists, only a reminder to run it with `--vides`; else `fill_spatial`.
+  - Hotspot/score written for open reports only; resolved keep their values. Only fields existing in the source are written.
+  - Offline mode never writes to ArcGIS (acts as dry-run); references = `data/sample/fake_*`;
+    offline photos = `data/sample/photos/<objectid>.jpg|png`.
+- `src/gis/tour.py` (no ArcGIS): intervention tour = top `tour_size` (10) scores among `tour_statuts`
+  (config, default `[NOUVEAU]`: EN_COURS is already assigned to an agent). Order: nearest neighbour from the depot
+  + 2-opt, closed loop, straight-line (haversine) distances, no road network. `ordre_tournee` = 1..n on the stops and
+  CLEARED on every other row; written only if the field exists in the layer (optional field).
+  GeoJSON exports ALWAYS produced (dry-run, offline, field missing): `data/processed/tournee_arrets.geojson`
+  (numbered points) and `data/processed/tournee_itineraire.geojson` (depot → stops → depot line, `longueur_km`).
+- Every pipeline run also writes `data/processed/hotspots.geojson` (`export_hotspots` in spatial_analysis, from
+  `hotspot_summary`): one centroid point per cluster with cluster_id, nb_signalements, categorie_dominante,
+  score_moyen, quartier_principal; an empty FeatureCollection when there are 0 hotspots.
+- Shared helpers: `json_value` (preprocessing) and `write_geojson` (spatial_analysis) for all GeoJSON exports.
+- `src/ai/classification.py` (R4, wraps R3's model without editing it): `load_classify()` (lazy import, None + warning
+  if the weights are missing), `pick_best_detection`, `annotated_image_path` (`results/R3/predictions/<stem>_prediction.jpg`).
+  Used by the pipeline and the evaluation.
+- `src/ai/evaluation.py` + `scripts/eval_real_photos.py --photos data/real_photos/ [--labels ...]`: evaluates R3's model
+  on real photos. Labels CSV `filename, true_categorie, my_gravite` (`,` or `;`, UTF-8 or Windows-1252 from Excel);
+  if missing, a template is created and the script stops. Warns when the smaller side is < 640 px (training size).
+  Outputs `data/processed/eval_real_photos.csv` and `eval_real_photos.md` (French report for R3).
+  Correct = best detection has the true category (no detection = wrong). `data/real_photos/` is git-ignored.
+- `data/sample/photos/` (local offline test photos) is git-ignored: never commit photos.
+- Tests: `pytest` from the repo root (`pytest.ini` sets `pythonpath = .`).
+
+## Offline mode
+- `python scripts/make_fake_export.py` → `data/sample/fake_reports.csv` (150 reports), `fake_ecoles.csv`,
+  `fake_hopitaux.csv`, `fake_quartiers.geojson` (versioned, fictitious data).
+- `src.data.preprocessing.load_reports_local(path)` reads a CSV/GeoJSON export → DataFrame with real field names
+  + `objectid`, `lat`, `lon`, UTC dates.
+- `python scripts/score_local.py` → hotspots + scores on the sample, writes `data/processed/scored.csv` (git-ignored).
+
+## Environment
+- Windows, Python 3.13, venv in `.venv/`: `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
+- Run from the repo root so `src` and `classify` are importable.
+- Git-ignored: `.env`, `data/processed/`, `data/backups/`, `logs/`, `results/R3/predictions/`, `*.pt`.
