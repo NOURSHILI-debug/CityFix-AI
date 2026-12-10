@@ -49,7 +49,21 @@ def load_config(path=CONFIG_PATH):
     if not isinstance(config["tour_size"], int) or config["tour_size"] < 1:
         raise ValueError(f"tour_size doit être un entier positif : {config['tour_size']!r}")
 
+    # Couches de référence : un titre (secours) et un champ de nom (texte ou liste non vide)
+    for key, ref in config["reference_layers"].items():
+        if not isinstance(ref, dict) or not ref.get("title"):
+            raise ValueError(f"reference_layers.{key} : « title » manquant")
+        name_field = ref.get("name_field")
+        if not name_field or not isinstance(name_field, (str, list)):
+            raise ValueError(f"reference_layers.{key}.name_field doit être un texte ou une liste non vide")
+
     return config
+
+
+def reference_name_candidates(key):
+    """Noms possibles du champ de nom de la couche de référence `key` (liste, dans l'ordre)."""
+    name_field = CONFIG["reference_layers"][key]["name_field"]
+    return [name_field] if isinstance(name_field, str) else list(name_field)
 
 
 # Chargement unique, au premier import

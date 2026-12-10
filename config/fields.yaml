@@ -13,14 +13,33 @@ arcgis:
   # Dossier où chercher les couches de référence (par titre)
   folder: CityFix
 
-# Couches de référence (titres dans le dossier CityFix)
+# Couches de référence (dossier CityFix)
+# - item_id : recherche par ID d'abord ;
+# - title : recherche par titre exact si l'ID est absent ou inaccessible (secours) ;
+# - name_field : champ du nom dans la couche. Une liste = candidats : le premier
+#   qui existe est pris (casse exacte d'abord, puis sans tenir compte de la casse).
 reference_layers:
-  limites_zone: limites_zone   # limite de la zone Ariana Ville + Raoued
-  quartiers: quartiers         # 15 polygones
-  ecoles: ecoles               # points, marge de 3 km autour de la zone
-  hopitaux: hopitaux           # points, marge de 3 km autour de la zone
-# Champ contenant le nom dans les couches de référence
-reference_name_field: nom      # TODO confirmer avec R1
+  limites_zone:                # limite de la zone Ariana Ville + Raoued
+    item_id: 377594da7df94ad8bdceb0f0157e3c2b
+    title: limites_zone
+    name_field: nom
+  quartiers:                   # 15 polygones
+    item_id: 603092ea59bd4b5db98f1f15743bfb98
+    title: quartiers
+    # Pas de champ "nom" dans cette couche : check_arcgis.py affiche ses champs
+    # et le champ retenu. Mettre ici le bon nom une fois confirmé.
+    name_field: [name, nom, NAME, Nom, name_fr, quartier]
+  ecoles:                      # points, marge de 3 km autour de la zone
+    item_id: 9add7330222c41d080e64e3001996c99
+    title: ecoles
+    name_field: nom
+  hopitaux:                    # points, marge de 3 km autour de la zone
+    item_id: 63f49e2b97a7430585719f3f0c806da1
+    title: hopitaux
+    name_field: nom
+# Colonne du nom dans les DataFrames de référence (fetch_reference, exports
+# fictifs data/sample/fake_*, fill_spatial) : même nom quelle que soit la couche
+reference_name_column: nom
 
 # Nom logique -> nom réel dans la couche (identiques pour l'instant)
 fields:

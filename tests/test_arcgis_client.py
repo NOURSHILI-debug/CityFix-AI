@@ -209,26 +209,67 @@ def test_esri_polygon_with_hole():
 
 
 def test_fetch_reference_polygons_work_with_fill_spatial(monkeypatch):
-    name = CONFIG["reference_name_field"]
+    # Le champ réel de la couche (ici "NAME") est renommé en colonne reference_name_column
+    name_field = "NAME"
+    monkeypatch.setitem(CONFIG["reference_layers"]["quartiers"], "name_field", ["name", "nom", "NAME"])
     ring = [[10.15, 36.84], [10.15, 36.92], [10.24, 36.92], [10.24, 36.84], [10.15, 36.84]]
-    layer = FakeLayer([FakeFeature({"OBJECTID": 1, name: "Ariana Centre"}, {"rings": [ring]})],
+    layer = FakeLayer([FakeFeature({"OBJECTID": 1, name_field: "Ariana Centre"}, {"rings": [ring]})],
                       geometry_type="esriGeometryPolygon",
-                      fields=[("OBJECTID", "esriFieldTypeOID"), (name, "esriFieldTypeString")])
-    monkeypatch.setattr(client, "find_layer_by_title", lambda gis, title: layer)
+                      fields=[("OBJECTID", "esriFieldTypeOID"), (name_field, "esriFieldTypeString")])
+    monkeypatch.setattr(client, "get_reference_layer", lambda gis, key: layer)
 
-    quartiers = client.fetch_reference(gis=None, title="quartiers")
+    quartiers = client.fetch_reference(gis=None, key="quartiers")
+    assert quartiers[CONFIG["reference_name_column"]].tolist() == ["Ariana Centre"]
+
     reports = pd.DataFrame({FIELDS["quartier"]: [None], COLUMNS["lat"]: [36.88], COLUMNS["lon"]: [10.20]})
     ecoles = pd.DataFrame({COLUMNS["lat"]: [36.88], COLUMNS["lon"]: [10.21]})
-
     out = fill_spatial(reports, quartiers, ecoles, ecoles)
     assert out.loc[0, FIELDS["quartier"]] == "Ariana Centre"
 
 
 def test_fetch_reference_polygons_require_name_field(monkeypatch):
-    layer = FakeLayer([], geometry_type="esriGeometryPolygon", fields=[("OBJECTID", "esriFieldTypeOID")])
-    monkeypatch.setattr(client, "find_layer_by_title", lambda gis, title: layer)
-    with pytest.raises(LookupError):
-        client.fetch_reference(gis=None, title="quartiers")
+    layer = FakeLayer([], geometry_type="esriGeometryPolygon",
+                      fields=[("OBJECTID", "esriFieldTypeOID"), ("Shape__Area", "esriFieldTypeDouble")])
+    monkeypatch.setattr(client, "get_reference_layer", lambda gis, key: layer)
+    with pytest.raises(LookupError, match="Shape__Area"):   # le message liste les champs réels
+        client.fetch_reference(gis=None, key="quartiers")
+
+
+def test_fetch_reference_points_without_name_field_warn(monkeypatch, caplog):
+    layer = FakeLayer([FakeFeature({"OBJECTID": 1}, {"x": 10.2, "y": 36.9})],
+                      fields=[("OBJECTID", "esriFieldTypeOID")])
+    monkeypatch.setattr(client, "get_reference_layer", lambda gis, key: layer)
+    with caplog.at_level(logging.WARNING):
+        ecoles = client.fetch_reference(gis=None, key="ecoles")
+    assert "Aucun champ de nom" in caplog.text
+    assert ecoles.loc[0, COLUMNS["lat"]] == 36.9 and pd.isna(ecoles.loc[0, CONFIG["reference_name_column"]])
+
+
+# ---------- Champ de nom des couches de référence ----------
+
+def name_layer(*names):
+    return FakeLayer(fields=[("OBJECTID", "esriFieldTypeOID")] + [(n, "esriFieldTypeString") for n in names])
+
+
+def test_find_name_field_first_candidate_that_exists():
+    candidates = ["name", "nom", "NAME", "Nom", "name_fr", "quartier"]
+    assert client.find_name_field(name_layer("quartier", "NAME"), candidates) == "NAME"
+    assert client.find_name_field(name_layer("quartier", "name_fr"), candidates) == "name_fr"
+    assert client.find_name_field(name_layer("Shape__Area"), candidates) is None
+
+
+def test_find_name_field_exact_case_before_any_case():
+    # "NOM" n'est pas un candidat exact : retenu seulement si aucun candidat n'existe tel quel
+    assert client.find_name_field(name_layer("NOM", "quartier"), ["nom", "quartier"]) == "quartier"
+    assert client.find_name_field(name_layer("NOM"), ["nom", "quartier"]) == "NOM"
+
+
+def test_reference_name_candidates_text_or_list(monkeypatch):
+    from src.config import reference_name_candidates
+    monkeypatch.setitem(CONFIG["reference_layers"]["ecoles"], "name_field", "nom")
+    monkeypatch.setitem(CONFIG["reference_layers"]["quartiers"], "name_field", ["name", "nom"])
+    assert reference_name_candidates("ecoles") == ["nom"]
+    assert reference_name_candidates("quartiers") == ["name", "nom"]
 
 
 # ---------- Photos ----------
@@ -270,16 +311,23 @@ class FakeItem:
 
 
 class FakeGIS:
-    def __init__(self, results_by_scope):
+    def __init__(self, results_by_scope, items_by_id=None, get_error=None):
         group = type("Group", (), {"id": "g1"})()
         me = type("Me", (), {"username": "me", "groups": [group]})()
         self.users = type("Users", (), {"me": me})()
         self.results_by_scope = results_by_scope
+        self.items_by_id = items_by_id or {}
+        self.get_error = get_error
         self.content = self
 
     def search(self, query, item_type=None, max_items=None):
         scope = query.split(" AND ")[-1]
         return self.results_by_scope.get(scope, [])
+
+    def get(self, item_id):
+        if self.get_error:
+            raise self.get_error
+        return self.items_by_id.get(item_id)
 
 
 def test_find_item_by_title_exact_match_and_dedup():
@@ -295,6 +343,78 @@ def test_find_item_by_title_errors():
     gis = FakeGIS({"owner:me": [FakeItem("a1", "ecoles")], "group:g1": [FakeItem("b2", "ecoles", "ines")]})
     with pytest.raises(LookupError, match="2 couches"):
         client.find_item_by_title(gis, "ecoles")
+
+
+# ---------- Couches de référence : par ID, puis par titre ----------
+
+def test_get_reference_item_uses_configured_id():
+    item_id = CONFIG["reference_layers"]["quartiers"]["item_id"]
+    by_title = FakeItem("autre", "quartiers")
+    gis = FakeGIS({"owner:me": [by_title]}, items_by_id={item_id: FakeItem(item_id, "quartiers")})
+    assert client.get_reference_item(gis, "quartiers").id == item_id
+    assert client.get_reference_layer(gis, "quartiers") == "layer-" + item_id
+
+
+@pytest.mark.parametrize("get_error", [None, RuntimeError("403 accès refusé")])
+def test_get_reference_item_falls_back_to_title(get_error, caplog):
+    # ID introuvable (None) ou illisible (exception) -> recherche par titre, avec avertissement
+    gis = FakeGIS({"owner:me": [FakeItem("t1", CONFIG["reference_layers"]["ecoles"]["title"])]},
+                  get_error=get_error)
+    with caplog.at_level(logging.WARNING):
+        assert client.get_reference_item(gis, "ecoles").id == "t1"
+    assert "recherche par titre" in caplog.text
+
+
+def test_get_reference_item_without_id_uses_title(monkeypatch):
+    monkeypatch.setitem(CONFIG["reference_layers"]["hopitaux"], "item_id", None)
+    gis = FakeGIS({"owner:me": [FakeItem("h1", CONFIG["reference_layers"]["hopitaux"]["title"])]},
+                  get_error=AssertionError("content.get ne doit pas être appelé"))
+    assert client.get_reference_item(gis, "hopitaux").id == "h1"
+
+
+# ---------- Item sans couche : erreur réelle remontée ----------
+
+class BrokenItem(FakeItem):
+    """Imite Item.layers de l'API ArcGIS : l'erreur de chargement est avalée -> liste vide."""
+    def __init__(self, error):
+        super().__init__("x1", "quartiers")
+        self.layers = []
+        self.error = error
+
+    def _populate_layers(self):
+        raise self.error
+
+
+def test_first_layer_surfaces_real_exception():
+    error = ModuleNotFoundError("No module named 'six'")
+    with pytest.raises(LookupError, match="six") as info:
+        client.first_layer(BrokenItem(error))
+    assert "ModuleNotFoundError" in str(info.value) and "requirements.txt" in str(info.value)
+    assert info.value.__cause__ is error
+
+
+def test_get_layer_surfaces_real_exception():
+    item_id = CONFIG["arcgis"]["item_id"]
+    gis = FakeGIS({}, items_by_id={item_id: BrokenItem(ValueError("jeton expiré"))})
+    with pytest.raises(LookupError, match="ValueError: jeton expiré"):
+        client.get_layer(gis)
+
+
+def test_first_layer_really_empty_item():
+    class EmptyItem(BrokenItem):
+        def _populate_layers(self):
+            pass   # aucune erreur : l'item n'a vraiment aucune couche
+
+    with pytest.raises(LookupError, match="aucune couche"):
+        client.first_layer(EmptyItem(None))
+
+
+def test_first_layer_retry_succeeds():
+    class FlakyItem(BrokenItem):
+        def _populate_layers(self):
+            self.layers = ["layer-x1"]   # le second chargement réussit
+
+    assert client.first_layer(FlakyItem(None)) == "layer-x1"
 
 
 # ---------- Connexion ----------

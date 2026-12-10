@@ -173,7 +173,7 @@ def make_ecoles(rng):
     """15 écoles fictives réparties dans la zone."""
     return pd.DataFrame({
         COLUMNS["objectid"]: range(1, N_ECOLES + 1),
-        CONFIG["reference_name_field"]: [f"Ecole fictive {i:02d}" for i in range(1, N_ECOLES + 1)],
+        CONFIG["reference_name_column"]: [f"Ecole fictive {i:02d}" for i in range(1, N_ECOLES + 1)],
         COLUMNS["lat"]: rng.uniform(LAT_MIN, LAT_MAX, N_ECOLES).round(6),
         COLUMNS["lon"]: rng.uniform(LON_MIN, LON_MAX, N_ECOLES).round(6),
     })
@@ -183,7 +183,7 @@ def make_hopitaux():
     """4 hôpitaux fictifs (positions fixes)."""
     return pd.DataFrame({
         COLUMNS["objectid"]: range(1, len(HOPITAUX) + 1),
-        CONFIG["reference_name_field"]: [h[0] for h in HOPITAUX],
+        CONFIG["reference_name_column"]: [h[0] for h in HOPITAUX],
         COLUMNS["lat"]: [h[1] for h in HOPITAUX],
         COLUMNS["lon"]: [h[2] for h in HOPITAUX],
     })
@@ -201,7 +201,7 @@ def make_quartiers_geojson():
         features.append({
             "type": "Feature",
             "id": i,
-            "properties": {COLUMNS["objectid"]: i, CONFIG["reference_name_field"]: name},
+            "properties": {COLUMNS["objectid"]: i, CONFIG["reference_name_column"]: name},
             "geometry": {"type": "Polygon", "coordinates": [ring]},
         })
     return {"type": "FeatureCollection", "features": features}
