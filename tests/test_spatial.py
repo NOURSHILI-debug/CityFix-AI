@@ -114,21 +114,23 @@ def test_window_uses_creation_date_when_date_signalement_is_empty():
 
 
 def test_config_hotspot_params():
-    # Réglage retenu sur la couche réelle (4 hotspots du rapport de R1)
-    assert CONFIG["hotspot"] == {"eps_m": 300, "min_samples": 8, "window_days": 90}
+    # Réglage retenu sur la couche réelle (4 hotspots du rapport de R1), sans fenêtre de temps :
+    # les dates [SIM] sont fixes, une fenêtre viderait les hotspots avant la démo
+    assert CONFIG["hotspot"] == {"eps_m": 300, "min_samples": 8, "window_days": None}
 
 
-def test_config_window_null_accepted_invalid_rejected(tmp_path):
+def test_config_window_null_or_positive_days(tmp_path):
+    import re
     from src.config import CONFIG_PATH, load_config
-    for value in ("null", "-5"):
-        path = tmp_path / f"fields_{value}.yaml"
-        path.write_text(CONFIG_PATH.read_text(encoding="utf-8").replace("window_days: 90", f"window_days: {value}"),
-                        encoding="utf-8")
-        if value == "null":
-            assert load_config(path)["hotspot"]["window_days"] is None
-        else:
+    text = CONFIG_PATH.read_text(encoding="utf-8")
+    for value, expected in (("null", None), ("90", 90), ("-5", ValueError), ("0", ValueError)):
+        path = tmp_path / "fields.yaml"
+        path.write_text(re.sub(r"window_days: \S+", f"window_days: {value}", text), encoding="utf-8")
+        if expected is ValueError:
             with pytest.raises(ValueError, match="window_days"):
                 load_config(path)
+        else:
+            assert load_config(path)["hotspot"]["window_days"] == expected
 
 
 def test_hotspot_summary():

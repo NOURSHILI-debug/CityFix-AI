@@ -99,12 +99,14 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 - P = 1 if min(dist_ecole_m, dist_hopital_m) ≤ 200, 0 if ≥ 1000, linear in between.
 - H = hotspot (0/1). A = min(age_days / 30, 1); age from `date_signalement`, or `CreationDate` when it is empty
   (`report_dates`, logged with the objectids; `date_signalement` is never written). Both empty → A = 0 with a warning.
-- Hotspots: DBSCAN, `eps_m: 300`, `min_samples: 8`, `window_days: 90` (config; `null` = no time window; window on
-  `report_dates`). Chosen on 10 Dec 2026 on the real layer (261 open): the only tested setting (eps 150–300,
-  min_samples 5–10) that finds exactly R1's 4 urban hotspots: Ariana centre (Ettaamir I), Ennasr / Riadh (Nasr 1 /
-  Ennasr 2), El Ghazala (OSM quartiers Nkhilet / Jaafar: the "El Ghazela" polygon holds 1 report), route de Raoued
-  (Jaafar / El Medina El Fadhla). The [SIM] dates (21 Sep → 21 Nov 2026) leave the 90-day window between
-  20 Dec 2026 and 19 Feb 2027.
+- Hotspots: DBSCAN on ALL open reports, `eps_m: 300`, `min_samples: 8`, `window_days: null` (config; **no time
+  window**: the 400 [SIM] points have fixed dates, 21 Sep → 21 Nov 2026, so any window would empty the hotspots
+  day by day before the demo; a positive number of days restores a window on `report_dates`).
+  Chosen on 10 Dec 2026 on the real layer (eps 150–300 × min_samples 5–10 tested): the only setting that finds
+  exactly R1's 4 urban hotspots: Ariana centre (Ettaamir I, ~53 reports), Ennasr / Riadh (Nasr 1 / Ennasr 2, ~42),
+  El Ghazala (OSM quartiers Nkhilet / Jaafar: the "El Ghazela" polygon holds 1 report, ~32), route de Raoued
+  (Jaafar / El Medina El Fadhla, ~27). Re-checked with no window (408 reports, 262 open): same 4 clusters, identical
+  on 10 Dec 2026 and 1 Mar 2027; still 4 with min_samples 7–9 at eps 300, but eps 275 splits them into 6.
 - Ties (many open reports share a score): `sort_by_priority` = score desc, then gravity desc (same effective gravity
   as the score: empty → `gravite_fallback`), then oldest report date (`report_dates`), then smallest objectid.
   Used by the summary top 10, the tour selection and `score_local.py`.

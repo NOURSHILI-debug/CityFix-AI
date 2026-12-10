@@ -134,9 +134,9 @@ hotspot:
   eps_m: 300
   min_samples: 8
   # Fenêtre en jours sur la date du signalement (CreationDate si vide) ; null = aucune fenêtre.
-  # 90 : les 400 points [SIM] (21/09 -> 21/11/2026) sont dedans ; ils sortent de la fenêtre
-  # entre le 20/12/2026 et le 19/02/2027.
-  window_days: 90
+  # null : les 400 points [SIM] ont des dates fixes (21/09 -> 21/11/2026) ; toute fenêtre se
+  # viderait jour après jour avant la démo. Hotspots stables : tous les signalements ouverts.
+  window_days: null
 
 # Gravité (champ unique gravite, 1-3, pas de question dans le formulaire) :
 # si elle est VIDE, le pipeline la remplit avec la gravité IA de la meilleure détection,
