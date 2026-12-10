@@ -23,15 +23,18 @@ ARCGIS_USERNAME=votre_identifiant_arcgis
 
 Le mot de passe est demandé au lancement ; ne pas l'écrire dans `.env`.
 
-## 2. Les trois étapes
+## 2. Les quatre étapes
 
 | Étape | Commande | Effet |
 |---|---|---|
 | 1. Vérifier | `.venv\Scripts\python.exe scripts\check_arcgis.py` | Lecture seule : champs, nombres de signalements, couches de référence, photos. « Tout est OK » attendu. |
-| 2. Simuler | `.venv\Scripts\python.exe scripts\run_pipeline.py --dry-run` | Tout est calculé, **rien n'est écrit**. Ouvrir `data\processed\pipeline_preview.csv` : la colonne `champs_modifies` liste ce qui serait écrit pour chaque signalement. |
-| 3. Écrire | `.venv\Scripts\python.exe scripts\run_pipeline.py` | Écrit dans ArcGIS **uniquement les champs modifiés**. |
+| 2. Jointure (R1) | `.venv\Scripts\python.exe scripts\R1\jointure_2_2.py --vides` | Quartier et distances des signalements où ils manquent (`--apercu` d'abord pour voir sans écrire ; sans option : tout recalculer). **Toujours avant le pipeline.** |
+| 3. Simuler | `.venv\Scripts\python.exe scripts\run_pipeline.py --dry-run` | Tout est calculé, **rien n'est écrit**. Ouvrir `data\processed\pipeline_preview.csv` : la colonne `champs_modifies` liste ce qui serait écrit pour chaque signalement. |
+| 4. Écrire | `.venv\Scripts\python.exe scripts\run_pipeline.py` | Écrit dans ArcGIS **uniquement les champs modifiés**. |
 
 Options utiles : `--limit N` (au plus N photos analysées), `--only-real` / `--only-sim`, `--item-id ID`.
+Le pipeline n'écrit jamais quartier ni distances : s'il en manque, il affiche « Lancez d'abord
+python scripts/R1/jointure_2_2.py --vides ».
 
 ## 3. Sécurités et traces
 

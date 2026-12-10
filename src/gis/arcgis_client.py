@@ -47,9 +47,12 @@ FILL_ONLY_FIELDS = {FIELDS[name] for name in CONFIG["fill_only_fields"]}
 # Connexion et accès aux couches
 # -----------------------------------------------------
 
-def connect():
-    """Connexion à ArcGIS Online avec .env (mot de passe demandé par getpass s'il manque)."""
-    url, username, password = get_arcgis_credentials()
+def connect(ask_password=False):
+    """
+    Connexion à ArcGIS Online avec .env (mot de passe demandé par getpass s'il manque,
+    ou toujours si ask_password est vrai).
+    """
+    url, username, password = get_arcgis_credentials(ask_password=ask_password)
     try:
         gis = GIS(url, username, password)
     except Exception as error:
@@ -366,6 +369,23 @@ def _is_permission_error(text):
     return bool(_PERMISSION_PATTERN.search(str(text or "")))
 
 
+def permission_message(error, command, preview_line):
+    """
+    Message en français quand ArcGIS refuse l'écriture (compte en consultation seule), commun au
+    pipeline et au script de R1. command : commande que la personne propriétaire de la couche
+    (arcgis.owner) peut lancer ; preview_line : où voir les modifications prévues.
+    """
+    result = error.result
+    done = (f"{result['success']} mise(s) à jour écrite(s) avant l'arrêt" if result["success"]
+            else "Rien n'a été écrit")
+    detail = " ".join(str(error).split())   # message ArcGIS sur une ligne, sans trace d'appels
+    return (f"Écriture arrêtée : ce compte ArcGIS n'a que des droits de consultation sur la couche "
+            f"{CONFIG['arcgis']['layer_title']}. {done}.\n"
+            f"     {preview_line}\n"
+            f"     {CONFIG['arcgis']['owner']}, propriétaire de la couche, peut lancer le script : {command}\n"
+            f"     Détail : {detail}")
+
+
 def _read_all(layer):
     """Tous les attributs bruts de la couche (dates en ms epoch) + lat/lon."""
     feature_set = layer.query(where="1=1", out_fields="*", out_sr=4326, return_geometry=True)
@@ -440,12 +460,13 @@ def _keep_existing_values(features, current, oid_field, result):
     return kept
 
 
-def update_reports(layer, updates, backup_dir=BACKUP_DIR):
+def update_reports(layer, updates, backup_dir=BACKUP_DIR, extra_protected=()):
     """
     Met à jour des signalements existants.
 
     updates : liste de dicts {objectid: ..., champ: valeur, ...}.
-    - refuse les champs protégés (statut, date_resolution, champs citoyens) ;
+    - refuse les champs protégés (statut, date_resolution, champs citoyens), plus extra_protected
+      (noms réels ; ex. quartier et distances pour le pipeline quand spatial_fill vaut false) ;
     - ignore, avec un avertissement, les champs absents de la couche ;
     - convertit les dates en ms epoch UTC ;
     - sauvegarde la couche, puis envoie par lots de 100 (edit_features) ;
@@ -459,6 +480,7 @@ def update_reports(layer, updates, backup_dir=BACKUP_DIR):
     oid_key = COLUMNS["objectid"]
     oid_field = layer.properties.objectIdField
     existing = set(layer_field_names(layer))
+    protected = PROTECTED_FIELDS | set(extra_protected)
 
     # 1. Préparer et vérifier TOUTES les mises à jour avant d'écrire quoi que ce soit
     features, dropped = [], set()
@@ -469,8 +491,8 @@ def update_reports(layer, updates, backup_dir=BACKUP_DIR):
         for field, value in update.items():
             if field == oid_key:
                 continue
-            if field in PROTECTED_FIELDS:
-                raise PermissionError(f"Champ protégé, jamais modifié par R4 : {field}")
+            if field in protected:
+                raise PermissionError(f"Champ protégé, jamais modifié ici : {field}")
             if field not in existing:
                 dropped.add(field)
                 continue

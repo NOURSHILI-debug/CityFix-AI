@@ -1,6 +1,8 @@
 """
 Lance le pipeline CityFix-AI (R4) : IA, remplissage spatial, hotspots, score, mise à jour ArcGIS.
 
+À lancer APRÈS scripts/R1/jointure_2_2.py --vides (quartier et distances des nouveaux signalements).
+
 Exemples (depuis la racine du dépôt) :
     python scripts/run_pipeline.py --offline data/sample/fake_reports.csv --dry-run
     python scripts/run_pipeline.py --dry-run          # vraie couche, rien n'est écrit
@@ -55,8 +57,13 @@ def parse_args(argv=None):
     parser.add_argument("--item-id", metavar="ID",
                         help="item de la couche signalements_cityfix (sinon ARCGIS_ITEM_ID du .env, "
                              "sinon config/fields.yaml)")
-    parser.add_argument("--no-spatial-fill", action="store_true",
-                        help="ne pas compléter les quartiers / distances vides")
+    # Quartier / distances : normalement remplis AVANT par scripts/R1/jointure_2_2.py
+    spatial = parser.add_mutually_exclusive_group()
+    spatial.add_argument("--spatial-fill", dest="spatial_fill", action="store_true", default=None,
+                         help="secours : compléter soi-même les quartiers / distances vides "
+                              "(sinon : spatial_fill de config/fields.yaml, false par défaut)")
+    spatial.add_argument("--no-spatial-fill", dest="spatial_fill", action="store_false", default=None,
+                         help="ne jamais compléter les quartiers / distances vides")
     args = parser.parse_args(argv)
     if args.limit is not None and args.limit < 1:
         parser.error("--limit doit être un entier positif")
@@ -75,7 +82,7 @@ def main(argv=None):
             limit=args.limit,
             only_sim=args.only_sim,
             only_real=args.only_real,
-            spatial_fill=not args.no_spatial_fill,
+            spatial_fill=args.spatial_fill,
             item_id=args.item_id,
         )
     except (ConnectionError, LookupError, PermissionError, FileNotFoundError, ValueError) as error:

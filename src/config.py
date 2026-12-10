@@ -41,6 +41,10 @@ def load_config(path=CONFIG_PATH):
     if config["gravite_fallback"] not in (1, 2, 3) or isinstance(config["gravite_fallback"], bool):
         raise ValueError(f"gravite_fallback doit valoir 1, 2 ou 3 : {config['gravite_fallback']!r}")
 
+    # Remplissage spatial de secours par le pipeline : true ou false
+    if not isinstance(config["spatial_fill"], bool):
+        raise ValueError(f"spatial_fill doit valoir true ou false : {config['spatial_fill']!r}")
+
     # tour_statuts : uniquement des valeurs de statut connues
     known_status = set(config["status"].values())
     bad_status = [s for s in config["tour_statuts"] if s not in known_status]
@@ -86,20 +90,31 @@ def get_item_id(override=None):
     return CONFIG["arcgis"]["item_id"]
 
 
-def get_arcgis_credentials():
+def display_path(path):
+    """Chemin lisible : relatif à la racine du dépôt si possible, avec des « / »."""
+    path = Path(path)
+    try:
+        return path.resolve().relative_to(ROOT_DIR).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def get_arcgis_credentials(ask_password=False):
     """
     Retourne (url, username, password) pour ArcGIS Online.
 
-    Le mot de passe est demandé avec getpass s'il n'est pas dans .env.
+    URL : ARCGIS_URL du .env, sinon arcgis.url de fields.yaml (organisation supcom).
+    Le mot de passe est demandé avec getpass s'il n'est pas dans .env, ou toujours si
+    ask_password est vrai (scripts de R1 : jamais de mot de passe lu dans un fichier).
     Ne jamais afficher ni journaliser le mot de passe.
     """
-    url = os.getenv("ARCGIS_URL") or "https://www.arcgis.com"
+    url = (os.getenv("ARCGIS_URL") or "").strip() or CONFIG["arcgis"]["url"]
 
     username = (os.getenv("ARCGIS_USERNAME") or "").strip()
     if not username:
         username = input("Nom d'utilisateur ArcGIS : ").strip()
 
-    password = os.getenv("ARCGIS_PASSWORD")
+    password = None if ask_password else os.getenv("ARCGIS_PASSWORD")
     if not password:
         password = getpass(f"Mot de passe ArcGIS pour {username} : ")
 

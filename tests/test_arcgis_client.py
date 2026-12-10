@@ -524,7 +524,8 @@ def test_first_layer_retry_succeeds():
 
 def test_connect_wrong_password_is_clear_and_hidden(monkeypatch):
     secret = "Sup3r-secret!"
-    monkeypatch.setattr(client, "get_arcgis_credentials", lambda: ("https://www.arcgis.com", "nour", secret))
+    monkeypatch.setattr(client, "get_arcgis_credentials",
+                        lambda ask_password=False: ("https://supcom.maps.arcgis.com", "nour", secret))
 
     def fake_gis(url, username, password):
         raise Exception(f"Unable to generate token. Invalid username or password. ({password})")
@@ -534,3 +535,18 @@ def test_connect_wrong_password_is_clear_and_hidden(monkeypatch):
         client.connect()
     assert "mot de passe incorrect" in str(info.value)
     assert secret not in str(info.value)
+
+
+def test_credentials_supcom_url_and_forced_password_prompt(monkeypatch):
+    from src import config
+    monkeypatch.delenv("ARCGIS_URL", raising=False)
+    monkeypatch.setenv("ARCGIS_USERNAME", "ines")
+    monkeypatch.setenv("ARCGIS_PASSWORD", "dans-un-fichier")
+    prompts = []
+    monkeypatch.setattr(config, "getpass", lambda prompt: prompts.append(prompt) or "saisi")
+
+    # URL par défaut : organisation supcom (fields.yaml)
+    assert config.get_arcgis_credentials() == ("https://supcom.maps.arcgis.com", "ines", "dans-un-fichier")
+    # Scripts de R1 : mot de passe toujours demandé, jamais lu dans un fichier
+    assert config.get_arcgis_credentials(ask_password=True) == ("https://supcom.maps.arcgis.com", "ines", "saisi")
+    assert len(prompts) == 1

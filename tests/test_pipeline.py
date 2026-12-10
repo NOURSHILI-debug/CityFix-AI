@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from src.ai import classification
-from src.config import COLUMNS, CONFIG, FIELDS
+from src.config import COLUMNS, CONFIG, FIELDS, display_path
 from src.pipeline import pipeline
 from tests.test_arcgis_client import DeniedLayer, FakeAttachments, FakeFeature, FakeLayer
 
@@ -354,31 +354,63 @@ def write_sample_with_empty_spatial(tmp_path):
     return path
 
 
-def test_spatial_fill_offline(tmp_path):
-    output = run_offline(tmp_path, path=write_sample_with_empty_spatial(tmp_path))
+SPATIAL_COLS = {FIELDS["quartier"], FIELDS["dist_ecole_m"], FIELDS["dist_hopital_m"]}
+
+
+def test_spatial_fill_offline_fallback(tmp_path):
+    # Secours explicite (spatial_fill true) : le pipeline remplit lui-même les valeurs vides
+    output = run_offline(tmp_path, path=write_sample_with_empty_spatial(tmp_path), spatial_fill=True)
     df = output["reports"]
     for objectid in (1, 2):
         assert isinstance(row(df, objectid)[FIELDS["quartier"]], str)
         assert row(df, objectid)[FIELDS["dist_ecole_m"]] > 0
     # Les autres lignes ne changent pas
     pd.testing.assert_series_equal(df[FIELDS["quartier"]].iloc[2:], output["original"][FIELDS["quartier"]].iloc[2:])
+    updates = {u[OID]: u for u in output["updates"]}
+    assert SPATIAL_COLS <= set(updates[1])
 
 
-def test_spatial_step_only_reminds_when_r1_script_exists(tmp_path, monkeypatch, caplog):
-    r1_script = tmp_path / "jointure_2_2.py"
-    r1_script.write_text("# script R1")
-    monkeypatch.setattr(pipeline, "R1_SCRIPT", r1_script)
+def test_spatial_default_asks_to_run_r1_script_first(tmp_path, caplog):
+    assert CONFIG["spatial_fill"] is False and pipeline.R1_SCRIPT.exists()
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         output = run_offline(tmp_path, path=write_sample_with_empty_spatial(tmp_path))
 
-    assert "jointure_2_2.py --vides" in caplog.text
+    assert "Lancez d'abord python scripts/R1/jointure_2_2.py --vides" in caplog.text
+    assert "2 sans quartier ou distances" in caplog.text           # résumé
     assert pd.isna(row(output["reports"], 1)[FIELDS["quartier"]])
+    # Quartier et distances protégés pour le pipeline : jamais dans les mises à jour
+    assert all(not SPATIAL_COLS & set(update) for update in output["updates"])
+
+
+def test_spatial_hint_when_r1_script_missing(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(pipeline, "R1_SCRIPT", tmp_path / "absent.py")
+    with caplog.at_level(logging.WARNING):
+        run_offline(tmp_path, path=write_sample_with_empty_spatial(tmp_path))
+    assert "Lancez d'abord python scripts/R1/jointure_2_2.py --vides (script introuvable" in caplog.text
 
 
 def test_no_spatial_fill(tmp_path):
     output = run_offline(tmp_path, path=write_sample_with_empty_spatial(tmp_path), spatial_fill=False)
     assert pd.isna(row(output["reports"], 1)[FIELDS["quartier"]])
+
+
+def test_spatial_fields_protected_when_spatial_fill_false(tmp_path):
+    q = FIELDS["quartier"]
+    original = pd.DataFrame({OID: [1], q: ["Ariana"], FIELDS["score_priorite"]: [10.0]})
+    final = original.assign(**{q: ["Raoued"], FIELDS["score_priorite"]: [20.0]})
+    with pytest.raises(RuntimeError, match="protégé"):
+        pipeline.compute_updates(original, final, set(original.columns), extra_protected=SPATIAL_COLS)
+    # Inchangé : seul le score est envoyé
+    same = original.assign(**{FIELDS["score_priorite"]: [20.0]})
+    assert pipeline.compute_updates(original, same, set(original.columns), extra_protected=SPATIAL_COLS) == \
+        [{OID: 1, FIELDS["score_priorite"]: 20.0}]
+
+    # Et update_reports refuse ces champs pour le pipeline, avant toute sauvegarde ou écriture
+    layer = FakeLayer([FakeFeature({"OBJECTID": 1}, {"x": 10.19, "y": 36.86})])
+    with pytest.raises(PermissionError):
+        pipeline.update_reports(layer, [{OID: 1, q: "Raoued"}], backup_dir=tmp_path, extra_protected=SPATIAL_COLS)
+    assert layer.events == []
 
 
 # ---------- Mode en ligne (fausse couche ArcGIS) ----------
@@ -456,7 +488,7 @@ def test_online_permission_denied_stops_cleanly(tmp_path, monkeypatch, caplog):
     assert len(errors) == 1 and errors[0].exc_info is None
     message = errors[0].getMessage()
     assert "n'a que des droits de consultation" in message
-    assert pipeline._display(pipeline.PREVIEW_PATH) in message and pipeline.PREVIEW_PATH.exists()
+    assert display_path(pipeline.PREVIEW_PATH) in message and pipeline.PREVIEW_PATH.exists()
     assert f"{CONFIG['arcgis']['owner']}, propriétaire de la couche, peut lancer le script" in message
     assert "Traceback" not in caplog.text
 

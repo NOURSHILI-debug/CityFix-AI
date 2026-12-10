@@ -51,7 +51,8 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 
 - Optional (REQUESTED) fields `hotspot`, `ordre_tournee`: code must work when they are missing.
 - There is **no `gravite_ia` field** (final team decision, validated by R5): one gravity field, `gravite`.
-- R1 fills `quartier` and the distances with her script `jointure_2_2.py --vides` (may later land in `scripts/R1/`).
+- `quartier`, `dist_ecole_m`, `dist_hopital_m` are filled by R1's spatial join `scripts/R1/jointure_2_2.py`
+  (task 2.2), run **BEFORE** `run_pipeline.py`. See "Spatial join (R1)" below.
 - **Open report** = `statut <> 'RESOLU'`.
 - **400 simulated points**: `description` starts with `[SIM]`. In ArcGIS SQL `[SIM]` is a character class,
   so the filter must be `description LIKE '_SIM] Signalement simule%'`.
@@ -64,7 +65,10 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 - Load it via `src/config.py`: `from src.config import CONFIG, FIELDS, COLUMNS, get_arcgis_credentials`.
   Use `FIELDS["statut"]`, never the literal `"statut"`.
 - Credentials: `.env` (template `.env.example`: `ARCGIS_URL=https://supcom.maps.arcgis.com`, `ARCGIS_USERNAME`,
-  optional `ARCGIS_ITEM_ID`). If `ARCGIS_PASSWORD` is unset, `get_arcgis_credentials()` asks with `getpass`.
+  optional `ARCGIS_ITEM_ID`). URL fallback: `arcgis.url` in fields.yaml (supcom). If `ARCGIS_PASSWORD` is unset,
+  `get_arcgis_credentials()` asks with `getpass`; `get_arcgis_credentials(ask_password=True)` / `connect(ask_password=True)`
+  ALWAYS ask (R1's scripts: no password read from a file).
+- `spatial_fill` (config, default `false`): whether the pipeline may fill empty quartier/distances itself (fallback).
 
 ## Dates
 - All Python dates are **timezone-aware UTC**. ArcGIS returns dates as **epoch milliseconds in UTC**.
@@ -98,21 +102,31 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 - **Never edit** `statut`, `date_resolution` or citizen fields.
 - `gravite` (`fill_only_fields`): written **only when empty**, never overwritten. Enforced twice: `compute_updates`
   raises if a non-empty value changes, and `update_reports` drops it when the layer's CURRENT value is not empty.
+- With `spatial_fill: false` (default), `quartier`, `dist_ecole_m`, `dist_hopital_m` are **protected for the pipeline**:
+  `compute_updates(..., extra_protected=...)` never sends them (raises if they changed) and
+  `update_reports(..., extra_protected=...)` refuses them. Only R1's `jointure_2_2.py` writes them.
 - **Always back up before writing** to ArcGIS (`data/backups/`, git-ignored).
 - **Never print or log passwords.**
 - Code style: simple Python, comments in French.
 
 ## Modules (R4)
+- `src/config.py` helpers: `get_item_id`, `get_arcgis_credentials`, `reference_name_candidates`, `display_path`
+  (path relative to the repo with `/`, for messages).
 - `src/data/preprocessing.py`: `load_reports_local`, `to_utc_series`, `to_utc_timestamp` (datetime / Timestamp / epoch ms),
+  `same_value(old, new)` (empty = empty, numbers to 1e-6; used to send only changed values),
   `open_mask(df)` (statut <> RESOLU; an empty statut counts as open).
 - `src/prioritization/scoring.py`: pure functions `g_component`, `p_component`, `a_component`, `priority_score`,
   `score_dataframe(df, now, empty_gravity=None)` (reads `gravite`; rescores open reports only; resolved keep their value).
   Weights are constants at the top.
 - `src/gis/spatial_analysis.py`: `haversine_m`, `detect_hotspots` (DBSCAN haversine on open reports of the last
   `window_days`; adds `hotspot` 0/1 and `cluster_id`, -1 = none), `hotspot_summary`,
-  `fill_spatial` (fills only EMPTY quartier/distances, R1's method: UTM 32N, 0.1 m, nearest quartier if outside).
+  R1's method in ONE place: `compute_spatial(df, quartiers, ecoles, hopitaux)` recomputes quartier (containing
+  polygon, else nearest) and both distances (UTM 32N, 0.1 m) for every located row, plus `hors_quartier`
+  (`OUTSIDE_COLUMN`); `fill_spatial` (fills only EMPTY values, built on `compute_spatial`); `spatial_empty_mask`,
+  `located_mask`, `SPATIAL_FIELDS`.
 - Order: `detect_hotspots` → `score_dataframe` (the score reads the hotspot column).
-- `src/gis/arcgis_client.py` (ArcGIS API for Python): `connect()`, `get_layer(gis, item_id=None)`,
+- `src/gis/arcgis_client.py` (ArcGIS API for Python): `connect(ask_password=False)`, `get_layer(gis, item_id=None)`,
+  `permission_message(error, command, preview_line)` (French view-only message shared by pipeline and R1 script),
   `first_layer(item)` (`item.layers` swallows load errors and returns `[]`, e.g. missing `six`: it re-runs
   `item._populate_layers()` and raises the real exception), `find_item_by_title` / `find_layer_by_title` (exact
   title, only the user's and their groups' items; error if 0 or >1), `get_reference_item` / `get_reference_layer`
@@ -129,7 +143,8 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   reference layers with their fields and chosen name field, photos). Never add writes to it.
 - `tests/test_arcgis_client.py` uses fake layer objects: no network needed.
 - `src/pipeline/pipeline.py` `run(...)` + CLI `scripts/run_pipeline.py` (flags: `--dry-run`, `--offline PATH`,
-  `--limit N` = max photos sent to the AI, `--only-sim`/`--only-real`, `--item-id`, `--no-spatial-fill`):
+  `--limit N` = max photos sent to the AI, `--only-sim`/`--only-real`, `--item-id`,
+  `--spatial-fill`/`--no-spatial-fill` = override `spatial_fill`):
   load → AI → gravity → spatial → hotspots → score → preview → send ONLY changed fields → gravity log → summary.
   Logs: console + `logs/pipeline.log`. `data/processed/pipeline_preview.csv` is ALWAYS written (column `champs_modifies`).
   - AI: reports with an image attachment AND (empty `categorie_ia` AND empty `confiance_ia`, OR empty `gravite` while
@@ -146,7 +161,9 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
     (`resultat` = dry-run / hors-ligne / ecrit / non-ecrit). The summary prints the count per source.
   - Write refused (view-only account): the pipeline stops writing cleanly, logs one French message (view rights only,
     preview path, the owner Ines can run the script), no traceback; `output["permission_denied"]`, CLI exit code 1.
-  - Spatial: if `scripts/R1/jointure_2_2.py` exists, only a reminder to run it with `--vides`; else `fill_spatial`.
+  - Spatial: with `spatial_fill: false` (default) and empty quartier/distances, only the warning
+    "Lancez d'abord python scripts/R1/jointure_2_2.py --vides" (also in the summary; "(script introuvable …)" if
+    missing); nothing written. `spatial_fill: true` / `--spatial-fill`: fallback `fill_spatial` on empty values.
   - Hotspot/score written for open reports only; resolved keep their values. Only fields existing in the source are written.
   - Offline mode never writes to ArcGIS (acts as dry-run); references = `data/sample/fake_*`;
     offline photos = `data/sample/photos/<objectid>.jpg|png`.
@@ -171,6 +188,18 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   Correct = best detection has the true category (no detection = wrong). `data/real_photos/` is git-ignored.
 - `data/sample/photos/` (local offline test photos) is git-ignored: never commit photos.
 - Tests: `pytest` from the repo root (`pytest.ini` sets `pythonpath = .`).
+
+## Spatial join (R1): `scripts/R1/jointure_2_2.py`
+- Task 2.2 of R1 (Ines), behaviour from R1's report; reuses `compute_spatial`, `arcgis_client`, config (no duplicated
+  logic). Reads every report, writes ONLY `quartier`, `dist_ecole_m`, `dist_hopital_m`, only the values that change.
+  References `quartiers` (name field `quartier`), `ecoles`, `hopitaux` by item ID.
+- Options: `--apercu` (read-only: count of reports that would change + first 10 rows objectid / current / new;
+  writes nothing), no option (recompute ALL reports), `--vides` (reports with at least one of the 3 fields empty,
+  and only those empty fields; existing values kept). `--apercu` combines with `--vides`.
+- Password always asked with getpass (`connect(ask_password=True)`); backup via `update_reports`; view-only →
+  `permission_message`, exit 1. Summary: reports read / updated, outside every quartier (nearest used),
+  median and max of each distance. Core testable function: `plan_join(reports, quartiers, ecoles, hopitaux, only_empty)`.
+- Tests: `tests/test_R1_jointure.py` (loads the script with importlib, fake layer).
 
 ## Offline mode
 - `python scripts/make_fake_export.py` → `data/sample/fake_reports.csv` (150 reports), `fake_ecoles.csv`,

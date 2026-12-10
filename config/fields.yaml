@@ -6,6 +6,8 @@
 
 # Couche principale éditable (avec photos en pièces jointes)
 arcgis:
+  # Organisation ArcGIS Online (remplacée par ARCGIS_URL du .env s'il est rempli)
+  url: https://supcom.maps.arcgis.com
   # Remplacé par ARCGIS_ITEM_ID (.env), lui-même remplacé par l'option --item-id
   item_id: c152c15341d844808844a03305f969c2
   layer_title: signalements_cityfix
@@ -110,6 +112,13 @@ sim:
 
 # Projection métrique pour distances et hotspots : UTM 32N
 crs_metric: 32632
+
+# quartier, dist_ecole_m, dist_hopital_m : remplis par le script de R1
+# scripts/R1/jointure_2_2.py (tâche 2.2), à lancer AVANT le pipeline.
+# false : le pipeline ne les écrit JAMAIS (champs protégés pour lui) ; s'ils sont vides,
+#         il affiche « Lancez d'abord python scripts/R1/jointure_2_2.py --vides ».
+# true  : secours, le pipeline remplit lui-même les valeurs vides (fill_spatial, même méthode).
+spatial_fill: false
 
 # Paramètres des hotspots (DBSCAN)
 hotspot:
