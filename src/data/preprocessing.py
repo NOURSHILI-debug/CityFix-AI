@@ -152,6 +152,16 @@ def to_utc_timestamp(value):
     return timestamp.tz_convert("UTC")
 
 
+def sim_mask(df, only_sim=False, only_real=False):
+    """Même filtre que sim_where (arcgis_client), en pandas : description commençant par « [SIM] Signalement simule »."""
+    is_sim = df[FIELDS["description"]].fillna("").astype(str).str.startswith(CONFIG["sim"]["prefix"])
+    if only_sim:
+        return is_sim
+    if only_real:
+        return ~is_sim
+    return pd.Series(True, index=df.index)
+
+
 def report_dates(df):
     """
     Date de chaque signalement, en UTC : date_signalement, ou CreationDate (editor tracking

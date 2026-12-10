@@ -1,7 +1,9 @@
 """
 Évaluation du modèle IA de R3 sur des photos réelles (R4).
 
-Entrées : un dossier de photos et un CSV d'étiquettes (filename, true_categorie, my_gravite).
+Entrées : un dossier de photos et un CSV d'étiquettes (filename, true_categorie, my_gravite),
+écrits à la main ou par download_layer_photos (src/ai/layer_photos.py, option --from-layer :
+photos des vrais signalements de la couche, catégorie du citoyen comme référence).
 Pour chaque photo : taille en pixels (alerte si le petit côté < 640 px), classify() de R3
 utilisé tel quel (classify.py n'est jamais modifié), meilleure détection et nombre de détections.
 Sorties : un CSV photo par photo et un court rapport Markdown en français pour R3.
@@ -29,6 +31,7 @@ LABELS_NAME = "labels.csv"
 PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
 MIN_SIDE_PX = 640              # taille d'entraînement du modèle (imgsz=640 dans classify.py)
 NO_DETECTION = "AUCUNE"        # colonne « aucune détection » de la matrice de confusion
+LOW_CONFIDENCE = 0.5           # meilleure détection sous ce seuil : résultat fragile
 LABEL_COLUMNS = ["filename", "true_categorie", "my_gravite"]
 RESULT_COLUMNS = ["filename", "width", "height", "true_categorie", "categorie_ia", "confiance_ia",
                   "gravite_predite", "my_gravite", "nb_detections", "correct", "annotated_image"]
@@ -258,6 +261,7 @@ def compute_metrics(results, min_side=MIN_SIDE_PX):
         "per_class": {c: _accuracy(labelled[labelled["true_categorie"] == c]) for c in categories},
         "confusion": confusion,
         "no_detection": results.loc[results["nb_detections"] == 0, "filename"].tolist(),
+        "low_confidence": results.loc[results["confiance_ia"] < LOW_CONFIDENCE, "filename"].tolist(),
         "small_photos": results.loc[small, "filename"].tolist(),
         "gravity": _gravity_agreement(results),
         "by_size": {"all": subset_summary("all", results),
@@ -305,20 +309,29 @@ def size_table(metrics):
                          for s in metrics["by_size"].values()])
 
 
-def photo_table(results, min_side=MIN_SIDE_PX):
+def photo_table(results, min_side=MIN_SIDE_PX, from_layer=False):
+    """
+    Une ligne par photo. from_layer : photos <objectid>.jpg de la couche, référence = catégorie
+    du citoyen ; sinon photos d'un dossier, référence = étiquette de labels.csv.
+    """
     rows = []
     for _, r in results.iterrows():
         small = " (petite)" if is_small(r["width"], r["height"], min_side) else ""
-        rows.append({
-            "photo": f"`{r['filename']}`",
+        row = {"objectid": Path(r["filename"]).stem} if from_layer else {"photo": f"`{r['filename']}`"}
+        row.update({
             "taille (px)": f"{r['width']}×{r['height']}{small}",
-            "vraie": _text(r["true_categorie"]),
+            "catégorie citoyen" if from_layer else "vraie": _text(r["true_categorie"]),
             "IA": _text(r["categorie_ia"], "aucune"),
             "confiance": _num(None if pd.isna(r["confiance_ia"]) else r["confiance_ia"]),
             "détections": r["nb_detections"],
-            "gravité IA / R4": f"{_text(r['gravite_predite'])} / {_text(r['my_gravite'])}",
-            "correct": {"yes": "oui", "no": "non"}.get(_text(r["correct"]), "-"),
         })
+        if from_layer:
+            row["gravité IA"] = _text(r["gravite_predite"])
+        else:
+            row["gravité IA / R4"] = f"{_text(r['gravite_predite'])} / {_text(r['my_gravite'])}"
+        row["correct"] = {"yes": "oui", "no": "non"}.get(_text(r["correct"]), "-")
+        row["image annotée"] = f"`{r['annotated_image']}`" if _text(r["annotated_image"], "") else "-"
+        rows.append(row)
     return pd.DataFrame(rows)
 
 
@@ -358,14 +371,35 @@ def main_errors(results, min_side=MIN_SIDE_PX, limit=10):
     return lines or ["- Aucune erreur sur les photos étiquetées."]
 
 
-def observations(metrics, min_side=MIN_SIDE_PX):
-    """2 à 3 observations tirées des chiffres : erreurs dominantes, taille des photos, gravité."""
+def _detection_note(metrics, from_layer=False):
+    """Observation sur les photos sans détection ou à faible confiance, et leurs causes probables."""
+    total, none, low = metrics["photos"], len(metrics["no_detection"]), len(metrics["low_confidence"])
+    if none == 0 and low == 0:
+        text = (f"Le modèle détecte quelque chose sur toutes les photos, avec une confiance d'au moins "
+                f"{_num(LOW_CONFIDENCE)} : les erreurs viennent de la classe choisie, pas d'une absence de détection.")
+    else:
+        text = (f"{none} photo(s) sur {total} sans aucune détection (seuil de confiance 0,25) et {low} dont la "
+                f"meilleure détection a une confiance < {_num(LOW_CONFIDENCE)}. Causes probables : défaut petit ou "
+                "lointain dans le cadre, angle, éclairage ou chaussée différents des images d'entraînement, ou "
+                "sujet hors des 3 classes (POTHOLE, ROAD_CRACK, WASTE).")
+    if from_layer:
+        text += (" La référence est la catégorie choisie par le citoyen, non vérifiée : une partie des "
+                 "« erreurs » peut venir d'une catégorie mal saisie (à revoir sur les images annotées).")
+    return text
+
+
+def observations(metrics, min_side=MIN_SIDE_PX, from_layer=False):
+    """
+    3 observations tirées des chiffres : erreurs dominantes, taille des photos, puis gravité si
+    elle peut être comparée (photos d'un dossier avec my_gravite), sinon photos sans détection.
+    """
     notes = []
     overall = metrics["overall"]
 
     # 1. Erreurs dominantes et confiance
     if overall["n"] == 0:
-        notes.append("Aucune photo étiquetée : remplir `true_categorie` dans labels.csv pour mesurer l'exactitude.")
+        notes.append("Aucune catégorie citoyenne exploitable : exactitude non mesurée." if from_layer else
+                     "Aucune photo étiquetée : remplir `true_categorie` dans labels.csv pour mesurer l'exactitude.")
     else:
         confusion = metrics["confusion"]
         off_diagonal = [(int(confusion.loc[t, p]), t, p) for t in confusion.index for p in confusion.columns
@@ -388,27 +422,31 @@ def observations(metrics, min_side=MIN_SIDE_PX):
 
     # 2. Taille des photos
     large, small = metrics["by_size"]["large"], metrics["by_size"]["small"]
+    small_origin = "photos réduites à l'envoi par Survey123" if from_layer else "vignettes web"
     if small["photos"] == 0:
         notes.append(f"Toutes les photos ont un petit côté d'au moins {min_side} px : "
                      "la taille des images n'explique pas les erreurs.")
     elif large["n"] == 0 or small["n"] == 0:
-        notes.append(f"{small['photos']} photo(s) ont un petit côté < {min_side} px (vignettes web ?), "
+        notes.append(f"{small['photos']} photo(s) ont un petit côté < {min_side} px ({small_origin} ?), "
                      "mais il n'y a pas assez de photos étiquetées des deux tailles pour comparer : "
-                     "ajouter des photos prises au téléphone.")
+                     + ("vérifier la taille d'envoi des photos dans le formulaire Survey123 (R2)." if from_layer
+                        else "ajouter des photos prises au téléphone."))
     else:
         text = (f"Exactitude {_pct(large['accuracy'])} sur les photos d'au moins {min_side} px ({large['n']}) "
                 f"contre {_pct(small['accuracy'])} sur les plus petites ({small['n']})")
         if small["accuracy"] < large["accuracy"]:
-            text += (f" : le modèle est entraîné à {min_side} px, les petites images (vignettes web) "
+            text += (f" : le modèle est entraîné à {min_side} px, les petites images ({small_origin}) "
                      "sont agrandies et perdent des détails.")
+            if from_layer:
+                text += " Vérifier la taille d'envoi des photos dans le formulaire Survey123 (R2)."
         else:
             text += " : ici la taille ne semble pas pénaliser le modèle."
         notes.append(text)
 
-    # 3. Gravité
+    # 3. Gravité si comparable, sinon pourquoi le modèle ne détecte rien
     gravity = metrics["gravity"]
-    if gravity["n"] == 0:
-        notes.append("Gravité : aucune comparaison possible (my_gravite vide ou aucune détection).")
+    if gravity["n"] == 0 or from_layer:
+        notes.append(_detection_note(metrics, from_layer))
     else:
         bias = gravity["bias"]
         trend = ("l'IA surestime en moyenne" if bias > 0.1 else
@@ -450,20 +488,38 @@ def summary_text(metrics, errors=(), min_side=MIN_SIDE_PX):
     return "\n".join(lines)
 
 
-def build_report(results, metrics, errors=(), now=None, min_side=MIN_SIDE_PX):
-    """Court rapport Markdown en français pour R3."""
+def build_report(results, metrics, errors=(), now=None, min_side=MIN_SIDE_PX, source=None):
+    """
+    Court rapport Markdown en français pour R3.
+    source : résultat de download_layer_photos (photos des vrais signalements de la couche), ou None.
+    """
     now = now or datetime.now(timezone.utc)
     overall, gravity = metrics["overall"], metrics["gravity"]
+    from_layer = source is not None
+    reference = "catégorie choisie par le citoyen" if from_layer else "bonne catégorie"
     lines = [
-        "# Évaluation du modèle IA (R3) sur photos réelles",
+        "# Évaluation du modèle IA (R3) sur photos réelles" + (" de la couche" if from_layer else ""),
         "",
         f"Pour : Nesrine (R3). Préparé par R4 (Nour) le {now:%d/%m/%Y} (UTC).",
         "",
         f"- Modèle : `{_display_path(MODEL_PATH)}`, `classify()` avec ses réglages par défaut "
         "(seuil de confiance 0,25, imgsz 640).",
+    ]
+    if from_layer:
+        lines += [
+            f"- Source : pièces jointes des vrais signalements (hors [SIM]) de la couche `{source['layer']}`, "
+            f"lues sans rien écrire : {source['real_reports']} signalement(s), {source['with_photo']} avec photo, "
+            f"{len(source['downloaded'])} photo(s) téléchargée(s) (nommées `<objectid>.jpg`).",
+            "- Référence : la catégorie choisie par le citoyen dans Survey123 (champ `categorie`), "
+            "non vérifiée. Gravité non comparée (la gravité de la couche vient elle-même de l'IA).",
+        ]
+        if source["failed"]:
+            lines.append("- Photo(s) non téléchargée(s) : "
+                         + ", ".join(f"{f['objectid']} ({f['erreur']})" for f in source["failed"]))
+    lines += [
         f"- Photos : {metrics['photos']} analysées, {overall['n']} étiquetées, "
         f"{len(metrics['small_photos'])} avec un petit côté < {min_side} px.",
-        "- Une photo est correcte si sa détection de plus forte confiance a la bonne catégorie "
+        f"- Une photo est correcte si sa détection de plus forte confiance a la {reference} "
         "(aucune détection = incorrecte).",
     ]
     if 0 < overall["n"] < 30:
@@ -478,7 +534,8 @@ def build_report(results, metrics, errors=(), now=None, min_side=MIN_SIDE_PX):
         "",
         _md_table(class_table(metrics)),
         "",
-        "Matrice de confusion (lignes = vraie catégorie, colonnes = prédiction de l'IA) :",
+        f"Matrice de confusion (lignes = {'catégorie du citoyen' if from_layer else 'vraie catégorie'}, "
+        "colonnes = prédiction de l'IA) :",
         "",
         _md_table(confusion_table(metrics)),
         "",
@@ -486,20 +543,27 @@ def build_report(results, metrics, errors=(), now=None, min_side=MIN_SIDE_PX):
         "",
         _md_table(size_table(metrics)),
         "",
-        f"Gravité IA vs gravité notée par R4 (`my_gravite`) : {gravity['n']} photo(s) comparée(s), "
-        f"identique dans {_pct(gravity['exact'])} des cas, écart absolu moyen {_num(gravity['mae'])} niveau.",
-        "",
+    ]
+    no_detection = [Path(name).stem if from_layer else name for name in metrics["no_detection"]]
+    lines.append(f"Sans détection ({len(no_detection)}) : "
+                 + (", ".join(f"`{name}`" for name in no_detection) or "aucune"))
+    lines.append("")
+    if not from_layer:
+        lines += [f"Gravité IA vs gravité notée par R4 (`my_gravite`) : {gravity['n']} photo(s) comparée(s), "
+                  f"identique dans {_pct(gravity['exact'])} des cas, écart absolu moyen {_num(gravity['mae'])} niveau.",
+                  ""]
+    lines += [
         "## Détail par photo",
         "",
-        _md_table(photo_table(results, min_side)),
+        _md_table(photo_table(results, min_side, from_layer)),
         "",
         "## Principales erreurs",
         "",
         *main_errors(results, min_side),
         "",
-        "## Observations",
+        "## Observations : pourquoi les détections échouent" if from_layer else "## Observations",
         "",
-        *[f"{i}. {note}" for i, note in enumerate(observations(metrics, min_side), start=1)],
+        *[f"{i}. {note}" for i, note in enumerate(observations(metrics, min_side, from_layer), start=1)],
         "",
     ]
     return "\n".join(lines)
@@ -510,9 +574,10 @@ def build_report(results, metrics, errors=(), now=None, min_side=MIN_SIDE_PX):
 # -----------------------------------------------------
 
 def run_evaluation(photos_dir, labels_path=None, out_dir=OUT_DIR, classify_fn=None, now=None,
-                   min_side=MIN_SIDE_PX):
+                   min_side=MIN_SIDE_PX, source=None):
     """
-    Évaluation complète. Retourne un dict dont "status" vaut :
+    Évaluation complète. source : résultat de download_layer_photos (--from-layer), pour le rapport.
+    Retourne un dict dont "status" vaut :
     - "no_photos" : dossier absent (il est créé) ou sans photo ;
     - "template"  : labels.csv absent : modèle créé, rien d'autre n'est fait ;
     - "no_model"  : classify() indisponible (poids absents) ;
@@ -568,7 +633,8 @@ def run_evaluation(photos_dir, labels_path=None, out_dir=OUT_DIR, classify_fn=No
     csv_path = out_dir / CSV_NAME
     results.to_csv(csv_path, index=False, encoding=CSV_ENCODING)
     report_path = out_dir / REPORT_NAME
-    report_path.write_text(build_report(results, metrics, errors, now, min_side), encoding="utf-8", newline="\n")
+    report_path.write_text(build_report(results, metrics, errors, now, min_side, source),
+                           encoding="utf-8", newline="\n")
 
     logger.info(summary_text(metrics, errors, min_side))
     logger.info("\nRésultats photo par photo : %s\nRapport pour R3 : %s",

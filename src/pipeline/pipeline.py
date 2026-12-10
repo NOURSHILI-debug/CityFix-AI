@@ -35,6 +35,7 @@ from src.data.preprocessing import (
     open_mask,
     report_dates,
     same_value,
+    sim_mask,
     to_utc_timestamp,
 )
 from src.gis.arcgis_client import (
@@ -47,6 +48,7 @@ from src.gis.arcgis_client import (
     get_layer,
     permission_message,
     reports_with_photos,
+    sim_where,
     update_reports,
 )
 from src.gis.spatial_analysis import (
@@ -96,26 +98,6 @@ GRAVITY_LOG_COLUMNS = ["horodatage_utc", COLUMNS["objectid"], FIELDS["gravite"],
 # -----------------------------------------------------
 # 1. Chargement
 # -----------------------------------------------------
-
-def _sim_where(only_sim, only_real):
-    """Clause SQL ArcGIS pour --only-sim / --only-real."""
-    sim = CONFIG["sim"]["sql_filter"]
-    if only_sim:
-        return sim
-    if only_real:
-        return f"NOT ({sim}) OR {FIELDS['description']} IS NULL"
-    return "1=1"
-
-
-def _sim_mask(df, only_sim, only_real):
-    """Même filtre que _sim_where, en pandas (mode hors ligne)."""
-    is_sim = df[FIELDS["description"]].fillna("").astype(str).str.startswith(CONFIG["sim"]["prefix"])
-    if only_sim:
-        return is_sim
-    if only_real:
-        return ~is_sim
-    return pd.Series(True, index=df.index)
-
 
 def _local_photo(photo_dir, objectid):
     """Photo locale <objectid>.jpg/.jpeg/.png (mode hors ligne), ou None."""
@@ -538,7 +520,7 @@ def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=
     oid = COLUMNS["objectid"]
     if offline:
         df = load_reports_local(offline_path)
-        df = df[_sim_mask(df, only_sim, only_real)].reset_index(drop=True)
+        df = df[sim_mask(df, only_sim, only_real)].reset_index(drop=True)
         photo_dir = Path(photo_dir or OFFLINE_PHOTO_DIR)
         photo_ids = {o for o in df[oid] if _local_photo(photo_dir, o)} if photo_dir.exists() else set()
         get_photo = lambda objectid: _local_photo(photo_dir, objectid)  # noqa: E731
@@ -546,7 +528,7 @@ def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=
     else:
         gis = connect()
         layer = get_layer(gis, item_id)
-        where = _sim_where(only_sim, only_real)
+        where = sim_where(only_sim, only_real)
         df = fetch_reports(layer, where).reset_index(drop=True)
         photo_ids = reports_with_photos(layer, where)
         photo_dir = Path(photo_dir or PHOTO_DIR)

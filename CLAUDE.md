@@ -204,6 +204,19 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   Outputs `data/processed/eval_real_photos.csv` and `eval_real_photos.md` (French report for R3); the model's
   gravity is the column `gravite_predite`, compared with `my_gravite`.
   Correct = best detection has the true category (no detection = wrong). `data/real_photos/` is git-ignored.
+  - `--from-layer [--item-id ID]` (READ-ONLY, never writes to ArcGIS): `src/ai/layer_photos.py`
+    `download_layer_photos(layer, dest_dir)` takes the real (non-[SIM]) reports with an image attachment, saves the
+    first image as `<objectid>.jpg` (JPEG copied as-is to keep EXIF orientation, other formats converted), writes
+    `labels.csv` with `true_categorie` = the citizen's `categorie` (unverified) and `my_gravite` EMPTY (the layer's
+    `gravite` comes from the AI or the fallback: comparing it would be circular); an existing `labels.csv` is renamed
+    `labels_<UTC>.csv.bak`, never overwritten. `--labels` is refused with `--from-layer`. ArcGIS is imported only in
+    this mode. Then the same evaluation runs with `source=` → report "de la couche": source counts, failed
+    downloads, no-detection list by objectid, photo table (objectid, citizen category, AI, confidence, gravity IA,
+    annotated image path), and "Observations : pourquoi les détections échouent" (dominant error, photo size /
+    Survey123 upload size, no-detection or confidence < 0.5 with probable causes + unverified citizen category).
+  - Without `my_gravite`, the 3rd observation is about missing detections instead of gravity.
+- Shared [SIM] filters: `sim_where(only_sim, only_real)` (SQL, `arcgis_client`) and `sim_mask(df, ...)` (pandas,
+  `preprocessing`), used by the pipeline and `layer_photos`.
 - `data/sample/photos/` (local offline test photos) is git-ignored: never commit photos.
 - Tests: `pytest` from the repo root (`pytest.ini` sets `pythonpath = .`).
 

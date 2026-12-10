@@ -186,6 +186,16 @@ def get_reference_layer(gis, key):
     return first_layer(get_reference_item(gis, key))
 
 
+def sim_where(only_sim=False, only_real=False):
+    """Clause SQL ArcGIS : seulement les points [SIM], seulement les vrais signalements, ou tout."""
+    sim = CONFIG["sim"]["sql_filter"]
+    if only_sim:
+        return sim
+    if only_real:
+        return f"NOT ({sim}) OR {FIELDS['description']} IS NULL"
+    return "1=1"
+
+
 def layer_field_names(layer):
     """Noms réels des champs de la couche."""
     return [field["name"] for field in layer.properties.fields]
