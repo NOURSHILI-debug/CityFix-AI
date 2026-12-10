@@ -66,9 +66,9 @@ def test_champs_absents_ignores_et_etiquette_quartier():
 
 
 def test_couleurs_couvrent_les_scores_reels():
-    # Scores réels écrits par le pipeline : de 25 à 80 ; le rouge doit être atteint
+    # Scores réels écrits par le pipeline : de 25 à 100 ; le vert et le rouge doivent être atteints
     valeurs = [v for v, _ in build_webmap.STOPS_SCORE]
-    assert valeurs[0] <= 30 and valeurs[-1] <= 80
+    assert 25 <= valeurs[0] and valeurs[-1] < 100
 
 
 def test_hotspots_et_tournee_seulement_si_les_champs_existent():

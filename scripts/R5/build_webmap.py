@@ -37,13 +37,13 @@ NOM_GROUPE = "CityFix AI"
 SORTIE_JSON = ROOT_DIR / "data" / "processed" / "R5" / "webmap.json"
 
 # Seuils du score (0-100) : vert -> jaune -> orange -> rouge.
-# Calés sur les scores réels écrits par le pipeline le 10/12/2026 (de 25 à 80, médiane 53) :
-# environ 10 % des signalements ouverts sont rouges.
+# Calés sur les scores réels écrits par le pipeline le 10/12/2026, avec hot spots et IA
+# (264 ouverts, de 25 à 100, médiane 69) : environ 10 % des signalements ouverts sont rouges.
 STOPS_SCORE = [
-    (30, [56, 168, 0, 230]),
-    (50, [255, 211, 0, 230]),
-    (65, [255, 128, 0, 230]),
-    (75, [215, 25, 28, 240]),
+    (40, [56, 168, 0, 230]),
+    (60, [255, 211, 0, 230]),
+    (75, [255, 128, 0, 230]),
+    (90, [215, 25, 28, 240]),
 ]
 # Couleur de la tournée d'intervention (numéros d'arrêt)
 COULEUR_TOURNEE = [33, 33, 33, 255]
