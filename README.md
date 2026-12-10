@@ -145,12 +145,15 @@ CityFix-AI/
 
 ## ▶️ Comment lancer le pipeline (R4)
 
-1. Installer : `python -m venv .venv` puis `.venv\Scripts\pip install -r requirements.txt` ; copier `.env.example` en `.env` et renseigner `ARCGIS_USERNAME` (le mot de passe est demandé au lancement).
+Guide pas à pas : [`docs/R4/LANCER_LE_PIPELINE.md`](docs/R4/LANCER_LE_PIPELINE.md).
+
+1. Installer : `python -m venv .venv` puis `.venv\Scripts\pip install -r requirements.txt` ; copier `.env.example` en `.env` (organisation `https://supcom.maps.arcgis.com`) et renseigner `ARCGIS_USERNAME` (le mot de passe est demandé au lancement).
 2. Vérifier la couche, en lecture seule : `python scripts/check_arcgis.py`.
 3. Tester sans ArcGIS, sur les données fictives : `python scripts/run_pipeline.py --offline data/sample/fake_reports.csv --dry-run`.
 4. Simuler sur la vraie couche sans rien écrire : `python scripts/run_pipeline.py --dry-run` (aperçu dans `data/processed/pipeline_preview.csv`, tournée des 10 signalements NOUVEAU prioritaires dans `data/processed/tournee_*.geojson`).
-5. Lancer pour de vrai : `python scripts/run_pipeline.py` (sauvegarde dans `data/backups/` avant toute écriture, journal dans `logs/pipeline.log`).
-6. Options : `--only-sim`, `--only-real`, `--limit N` (photos analysées par l'IA), `--gravity-source citizen|ai|max`, `--no-spatial-fill`.
+5. Lancer pour de vrai : `python scripts/run_pipeline.py` (sauvegarde dans `data/backups/` avant toute écriture, journal dans `logs/pipeline.log`, gravités remplies dans `data/processed/gravite_remplie_log.csv`).
+6. Options : `--only-sim`, `--only-real`, `--limit N` (photos analysées par l'IA), `--item-id ID`, `--no-spatial-fill`.
+7. Gravité : un seul champ, `gravite`. Le pipeline le remplit seulement s'il est vide (gravité IA, sinon 2) et ne l'écrase jamais.
 
 ## 🔄 Project Workflow
 

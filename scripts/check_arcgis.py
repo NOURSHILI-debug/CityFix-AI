@@ -13,10 +13,12 @@ Affiche :
   d'entités, champs, champ de nom retenu) ;
 - le nombre de signalements avec photo.
 
-Usage (depuis la racine du dépôt) : python scripts/check_arcgis.py
+Usage (depuis la racine du dépôt) : python scripts/check_arcgis.py [--item-id ID]
+(ID : sinon ARCGIS_ITEM_ID du .env, sinon config/fields.yaml)
 Code de sortie : 0 si tout est OK, 1 sinon.
 """
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -24,7 +26,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT_DIR))
 
-from src.config import CONFIG, FIELDS, reference_name_candidates  # noqa: E402
+from src.config import CONFIG, FIELDS, get_item_id, reference_name_candidates  # noqa: E402
 from src.gis.arcgis_client import (  # noqa: E402  (fonctions de lecture uniquement)
     connect,
     count_features,
@@ -163,18 +165,31 @@ def check_references(gis):
     return problems
 
 
-def main():
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Vérification ArcGIS CityFix-AI, en lecture seule")
+    parser.add_argument("--item-id", metavar="ID",
+                        help="item de la couche signalements_cityfix (sinon ARCGIS_ITEM_ID du .env, "
+                             "sinon config/fields.yaml)")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
     print("Vérification ArcGIS CityFix-AI — LECTURE SEULE (aucune modification)")
 
+    item_id = get_item_id(args.item_id)
     try:
         gis = connect()
-        layer = get_layer(gis)
+        layer = get_layer(gis, item_id)
     except (ConnectionError, LookupError) as error:
         print(f"\nERREUR : {error}")
         return 1
 
+    if item_id != CONFIG["arcgis"]["item_id"]:
+        origin = "option --item-id" if args.item_id else "ARCGIS_ITEM_ID du .env"
+        print(f"Item {item_id} ({origin}, différent de config/fields.yaml)")
     print(f"Connecté en tant que : {gis.users.me.username}")
-    print(f"Couche : {layer.properties.name}  (item {CONFIG['arcgis']['item_id']})")
+    print(f"Couche : {layer.properties.name}  (item {item_id})")
     print(f"URL    : {layer.url}")
 
     problems = 0

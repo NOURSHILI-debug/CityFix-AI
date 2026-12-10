@@ -5,8 +5,9 @@ Exemples (depuis la racine du dépôt) :
     python scripts/run_pipeline.py --offline data/sample/fake_reports.csv --dry-run
     python scripts/run_pipeline.py --dry-run          # vraie couche, rien n'est écrit
     python scripts/run_pipeline.py                    # vraie couche, écriture après sauvegarde
+    python scripts/run_pipeline.py --item-id <ID>     # autre item (sinon ARCGIS_ITEM_ID, puis fields.yaml)
 
-Journal : console + logs/pipeline.log
+Journal : console + logs/pipeline.log ; gravités remplies : data/processed/gravite_remplie_log.csv
 """
 
 import argparse
@@ -18,20 +19,25 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT_DIR))
 
-from src.config import GRAVITY_SOURCES  # noqa: E402
-from src.pipeline.pipeline import run  # noqa: E402
+from src.pipeline.pipeline import GRAVITY_LOGGER_NAME, run  # noqa: E402
 
 LOG_PATH = ROOT_DIR / "logs" / "pipeline.log"
 
 
 def setup_logging():
-    """Journal dans la console et dans logs/pipeline.log (jamais de mot de passe)."""
+    """
+    Journal dans la console et dans logs/pipeline.log (jamais de mot de passe).
+    Les lignes de traçabilité des gravités remplies (une par signalement) ne vont que
+    dans le fichier : la console affiche seulement leur nombre dans le résumé.
+    """
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    console = logging.StreamHandler()
+    console.addFilter(lambda record: not record.name.startswith(GRAVITY_LOGGER_NAME))
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s : %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
-        handlers=[logging.StreamHandler(), logging.FileHandler(LOG_PATH, encoding="utf-8")],
+        handlers=[console, logging.FileHandler(LOG_PATH, encoding="utf-8")],
     )
 
 
@@ -46,8 +52,9 @@ def parse_args(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--only-sim", action="store_true", help="seulement les signalements simulés [SIM]")
     group.add_argument("--only-real", action="store_true", help="seulement les vrais signalements")
-    parser.add_argument("--gravity-source", choices=GRAVITY_SOURCES,
-                        help="gravité utilisée pour le score (défaut : config/fields.yaml)")
+    parser.add_argument("--item-id", metavar="ID",
+                        help="item de la couche signalements_cityfix (sinon ARCGIS_ITEM_ID du .env, "
+                             "sinon config/fields.yaml)")
     parser.add_argument("--no-spatial-fill", action="store_true",
                         help="ne pas compléter les quartiers / distances vides")
     args = parser.parse_args(argv)
@@ -68,15 +75,15 @@ def main(argv=None):
             limit=args.limit,
             only_sim=args.only_sim,
             only_real=args.only_real,
-            gravity_source=args.gravity_source,
             spatial_fill=not args.no_spatial_fill,
+            item_id=args.item_id,
         )
     except (ConnectionError, LookupError, PermissionError, FileNotFoundError, ValueError) as error:
         logger.error("Pipeline arrêté : %s", error)
         return 1
 
-    # Code de sortie 1 si des mises à jour ont échoué
-    return 1 if output["result"]["failure"] else 0
+    # Code de sortie 1 si l'écriture a été refusée ou si des mises à jour ont échoué
+    return 1 if output["permission_denied"] or output["result"]["failure"] else 0
 
 
 if __name__ == "__main__":

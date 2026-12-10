@@ -18,6 +18,12 @@ from src.gis.spatial_analysis import fill_spatial
 UTC = timezone.utc
 
 
+@pytest.fixture(autouse=True)
+def no_item_id_override(monkeypatch):
+    """ARCGIS_ITEM_ID d'un .env local ne doit pas changer l'item par défaut des tests."""
+    monkeypatch.delenv("ARCGIS_ITEM_ID", raising=False)
+
+
 # ---------- Faux objets ArcGIS ----------
 
 class Props(dict):
@@ -137,7 +143,7 @@ def test_update_reports_drops_missing_fields_with_warning(tmp_path, caplog):
     assert "inconnu" in caplog.text and "champ_bidon" in caplog.text
 
 
-@pytest.mark.parametrize("logical", ["statut", "date_resolution", "gravite", "categorie"])
+@pytest.mark.parametrize("logical", ["statut", "date_resolution", "description", "categorie"])
 def test_update_reports_refuses_protected_fields(tmp_path, logical):
     layer = FakeLayer(make_features(1))
     with pytest.raises(PermissionError):
@@ -171,13 +177,110 @@ def test_update_reports_converts_values(tmp_path):
 def test_update_reports_nothing_to_send(tmp_path):
     layer = FakeLayer(make_features(1))
     result = client.update_reports(layer, [{COLUMNS["objectid"]: 1, FIELDS["hotspot"]: 1}], backup_dir=tmp_path)
-    assert result == {"success": 0, "failure": 0, "skipped": 1, "errors": []}
+    assert result == client.empty_result(skipped=1)
     assert layer.events == []
 
 
 def test_update_reports_requires_objectid(tmp_path):
     with pytest.raises(ValueError):
         client.update_reports(FakeLayer(), [{FIELDS["score_priorite"]: 1.0}], backup_dir=tmp_path)
+
+
+# ---------- gravite : remplie seulement si vide dans la couche ----------
+
+def test_update_reports_never_overwrites_existing_gravite(tmp_path, caplog):
+    # Valeur ACTUELLE de la couche : 1 pour l'objectid 1 (ex. saisie entre la lecture et l'écriture),
+    # vide pour l'objectid 2
+    layer = FakeLayer([
+        FakeFeature({"OBJECTID": 1, FIELDS["gravite"]: 1}, {"x": 10.19, "y": 36.86}),
+        FakeFeature({"OBJECTID": 2, FIELDS["gravite"]: None}, {"x": 10.19, "y": 36.86}),
+        FakeFeature({"OBJECTID": 3, FIELDS["gravite"]: 2}, {"x": 10.19, "y": 36.86}),
+    ])
+    updates = [
+        {COLUMNS["objectid"]: 1, FIELDS["gravite"]: 3, FIELDS["score_priorite"]: 50.0},
+        {COLUMNS["objectid"]: 2, FIELDS["gravite"]: 3},
+        {COLUMNS["objectid"]: 3, FIELDS["gravite"]: 3},      # seulement la gravité : rien à envoyer
+    ]
+    with caplog.at_level(logging.WARNING):
+        result = client.update_reports(layer, updates, backup_dir=tmp_path)
+
+    sent = {f["attributes"]["OBJECTID"]: f["attributes"] for batch in layer.edit_batches for f in batch}
+    assert sent == {1: {"OBJECTID": 1, FIELDS["score_priorite"]: 50.0},
+                    2: {"OBJECTID": 2, FIELDS["gravite"]: 3}}
+    assert result["not_overwritten"] == [1, 3]
+    assert result["skipped"] == 1 and result["updated"] == [1, 2]
+    assert "jamais écrasé" in caplog.text
+
+
+# ---------- Droits insuffisants : arrêt sans nouvel essai ----------
+
+class DeniedLayer(FakeLayer):
+    """Compte en consultation seule : edit_features lève une erreur de droits ArcGIS."""
+    def edit_features(self, updates=None, rollback_on_failure=True):
+        self.events.append("edit")
+        self.edit_batches.append(updates)
+        raise Exception("You do not have permissions to access this resource or perform this operation.\n"
+                        "(Error Code: 403)")
+
+
+def test_update_reports_stops_on_permission_error(tmp_path):
+    layer = DeniedLayer(make_features(250))
+    updates = [{COLUMNS["objectid"]: i, FIELDS["score_priorite"]: 50.0} for i in range(1, 251)]
+
+    with pytest.raises(client.WritePermissionError) as info:
+        client.update_reports(layer, updates, backup_dir=tmp_path)
+
+    assert layer.events.count("edit") == 1          # 3 lots prévus, arrêt au premier, aucun nouvel essai
+    assert info.value.result["success"] == 0
+    assert isinstance(info.value, PermissionError)
+    assert len(list(tmp_path.glob("*.csv"))) == 1    # la sauvegarde a bien eu lieu avant
+
+
+def test_update_reports_stops_on_permission_error_in_results(tmp_path):
+    class DeniedPerFeature(FakeLayer):
+        def edit_features(self, updates=None, rollback_on_failure=True):
+            self.events.append("edit")
+            return {"updateResults": [{"objectId": f["attributes"]["OBJECTID"], "success": False,
+                                       "error": {"code": 403, "description": "User not authorized"}}
+                                      for f in updates]}
+
+    layer = DeniedPerFeature(make_features(150))
+    updates = [{COLUMNS["objectid"]: i, FIELDS["score_priorite"]: 50.0} for i in range(1, 151)]
+    with pytest.raises(client.WritePermissionError):
+        client.update_reports(layer, updates, backup_dir=tmp_path)
+    assert layer.events.count("edit") == 1
+
+
+@pytest.mark.parametrize("message, expected", [
+    ("Error Code: 403", True),
+    ("User not authorized to perform this operation", True),
+    ("User does not have permissions to edit", True),
+    ("You do not have permissions to access this resource", True),
+    ("Unable to complete operation. Field gravite is invalid. (Error Code: 400)", False),
+])
+def test_is_permission_error(message, expected):
+    assert client._is_permission_error(message) is expected
+
+
+# ---------- ID de l'item : --item-id > ARCGIS_ITEM_ID > fields.yaml ----------
+
+def test_get_item_id_priority(monkeypatch):
+    from src.config import get_item_id
+    monkeypatch.delenv("ARCGIS_ITEM_ID", raising=False)
+    assert get_item_id() == CONFIG["arcgis"]["item_id"]
+    monkeypatch.setenv("ARCGIS_ITEM_ID", " envid ")
+    assert get_item_id() == "envid"
+    assert get_item_id("cliid") == "cliid"
+    monkeypatch.setenv("ARCGIS_ITEM_ID", "")
+    assert get_item_id() == CONFIG["arcgis"]["item_id"]
+
+
+def test_get_layer_uses_env_item_id(monkeypatch):
+    monkeypatch.setenv("ARCGIS_ITEM_ID", "envid")
+    gis = FakeGIS({}, items_by_id={"envid": FakeItem("envid", "signalements_cityfix"),
+                                   "cliid": FakeItem("cliid", "signalements_test")})
+    assert client.get_layer(gis) == "layer-envid"
+    assert client.get_layer(gis, "cliid") == "layer-cliid"
 
 
 # ---------- Lecture ----------

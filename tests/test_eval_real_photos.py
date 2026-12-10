@@ -137,7 +137,7 @@ def test_full_evaluation(photo_dir, tmp_path, caplog):
     table = table.set_index("filename")
     a = table.loc["a_pothole.jpg"]
     assert (a["width"], a["height"]) == (800, 640)
-    assert (a["categorie_ia"], a["confiance_ia"], a["gravite_ia"]) == ("POTHOLE", 0.9, 3)   # meilleure détection
+    assert (a["categorie_ia"], a["confiance_ia"], a["gravite_predite"]) == ("POTHOLE", 0.9, 3)   # meilleure détection
     assert a["nb_detections"] == 2
     assert a["annotated_image"].endswith("a_pothole_prediction.jpg")
     assert table["correct"].tolist() == ["yes", "no", "no"]

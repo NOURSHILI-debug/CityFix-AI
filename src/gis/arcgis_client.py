@@ -4,6 +4,7 @@ Client ArcGIS Online pour CityFix-AI (R4), avec l'API ArcGIS pour Python.
 Règles (voir CLAUDE.md) :
 - jamais d'écriture dans la vue publique signalements_public ;
 - jamais de modification de statut, date_resolution ni des champs citoyens ;
+- gravite : remplie seulement si elle est vide, jamais écrasée ;
 - sauvegarde CSV avant toute écriture ;
 - le mot de passe n'est jamais affiché ni journalisé.
 """
@@ -24,6 +25,7 @@ from src.config import (
     FIELDS,
     ROOT_DIR,
     get_arcgis_credentials,
+    get_item_id,
     reference_name_candidates,
 )
 from src.data.preprocessing import convert_types, is_missing, to_utc_series, to_utc_timestamp
@@ -37,6 +39,8 @@ BACKUP_DIR = ROOT_DIR / "data" / "backups"
 PROTECTED_FIELDS = {FIELDS[name] for name in CONFIG["protected_fields"]}
 # Champs demandés à R1 mais peut-être pas encore créés (noms réels)
 OPTIONAL_FIELDS = {FIELDS[name] for name in CONFIG["optional_fields"]}
+# Champs remplis seulement s'ils sont vides, jamais écrasés (noms réels) : gravite
+FILL_ONLY_FIELDS = {FIELDS[name] for name in CONFIG["fill_only_fields"]}
 
 
 # -----------------------------------------------------
@@ -113,8 +117,11 @@ def _get_item(gis, item_id):
 
 
 def get_layer(gis, item_id=None):
-    """Première FeatureLayer de l'item (par défaut : signalements_cityfix, ID de fields.yaml)."""
-    return first_layer(_get_item(gis, item_id or CONFIG["arcgis"]["item_id"]))
+    """
+    Première FeatureLayer de l'item signalements_cityfix. ID : item_id (option --item-id),
+    sinon ARCGIS_ITEM_ID (.env), sinon config/fields.yaml (voir get_item_id).
+    """
+    return first_layer(_get_item(gis, get_item_id(item_id)))
 
 
 def find_item_by_title(gis, title):
@@ -339,13 +346,39 @@ def count_reports_with_photos(layer, where="1=1"):
 # Écriture (toujours précédée d'une sauvegarde)
 # -----------------------------------------------------
 
-def backup_layer(layer, dest_dir=BACKUP_DIR):
+class WritePermissionError(PermissionError):
+    """
+    ArcGIS refuse l'écriture : le compte n'a que des droits de consultation.
+    L'envoi s'arrête aussitôt (pas de nouvel essai) ; `result` contient ce qui a déjà été envoyé.
+    """
+
+    def __init__(self, message, result):
+        super().__init__(message)
+        self.result = result
+
+
+# Messages ArcGIS d'un refus de droits (403, « not authorized », « does not have permissions »...)
+_PERMISSION_PATTERN = re.compile(
+    r"\b403\b|not authori[sz]ed|(does|do) not have permission|permission denied", re.IGNORECASE)
+
+
+def _is_permission_error(text):
+    return bool(_PERMISSION_PATTERN.search(str(text or "")))
+
+
+def _read_all(layer):
+    """Tous les attributs bruts de la couche (dates en ms epoch) + lat/lon."""
+    feature_set = layer.query(where="1=1", out_fields="*", out_sr=4326, return_geometry=True)
+    return pd.DataFrame(_features_to_rows(feature_set))
+
+
+def backup_layer(layer, dest_dir=BACKUP_DIR, data=None):
     """
     Sauvegarde tous les attributs de la couche dans un CSV horodaté (UTC), avant écriture.
     Valeurs brutes ArcGIS (dates en ms epoch) + lat/lon. Retourne le chemin du fichier.
+    data : contenu déjà lu avec _read_all (évite une seconde requête).
     """
-    feature_set = layer.query(where="1=1", out_fields="*", out_sr=4326, return_geometry=True)
-    df = pd.DataFrame(_features_to_rows(feature_set))
+    df = _read_all(layer) if data is None else data
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     name = re.sub(r"[^\w-]", "_", str(layer.properties.get("name", "couche")))
@@ -355,6 +388,11 @@ def backup_layer(layer, dest_dir=BACKUP_DIR):
 
     logger.info("Sauvegarde : %s (%d entités)", path, len(df))
     return path
+
+
+def empty_result(skipped=0):
+    """Résultat d'envoi vide (même forme que celui de update_reports)."""
+    return {"success": 0, "failure": 0, "skipped": skipped, "errors": [], "updated": [], "not_overwritten": []}
 
 
 def _check_writable(layer):
@@ -375,6 +413,33 @@ def _to_arcgis_value(value):
     return value
 
 
+def _keep_existing_values(features, current, oid_field, result):
+    """
+    Champs « remplis si vides » (fill_only_fields, ex. gravite) : retire de chaque mise à jour
+    ceux dont la valeur ACTUELLE dans la couche n'est pas vide. Jamais d'écrasement, même si
+    la valeur a été saisie entre la lecture et l'écriture. Retourne les mises à jour restantes.
+    """
+    if current.empty or oid_field not in current.columns:
+        return features
+    current_by_oid = current.set_index(oid_field)
+    kept = []
+    for feature in features:
+        attributes = feature["attributes"]
+        oid = attributes[oid_field]
+        for field in FILL_ONLY_FIELDS & set(attributes):
+            if oid in current_by_oid.index and field in current_by_oid.columns:
+                value = current_by_oid.at[oid, field]
+                if not is_missing(value):
+                    del attributes[field]
+                    result["not_overwritten"].append(oid)
+                    logger.warning("%s déjà rempli (%s) pour l'objectid %s : jamais écrasé.", field, value, oid)
+        if len(attributes) > 1:
+            kept.append(feature)
+        else:
+            result["skipped"] += 1
+    return kept
+
+
 def update_reports(layer, updates, backup_dir=BACKUP_DIR):
     """
     Met à jour des signalements existants.
@@ -383,9 +448,12 @@ def update_reports(layer, updates, backup_dir=BACKUP_DIR):
     - refuse les champs protégés (statut, date_resolution, champs citoyens) ;
     - ignore, avec un avertissement, les champs absents de la couche ;
     - convertit les dates en ms epoch UTC ;
-    - sauvegarde la couche, puis envoie par lots de 100 (edit_features).
+    - sauvegarde la couche, puis envoie par lots de 100 (edit_features) ;
+    - champs « remplis si vides » (gravite) : jamais écrasés si la couche a déjà une valeur ;
+    - droits insuffisants : arrêt immédiat, sans nouvel essai (WritePermissionError).
 
-    Retourne {"success": n, "failure": n, "skipped": n, "errors": [{objectid, error}]}.
+    Retourne {"success": n, "failure": n, "skipped": n, "errors": [{objectid, error}],
+              "updated": [objectid réussis], "not_overwritten": [objectid dont gravite était déjà remplie]}.
     """
     _check_writable(layer)
     oid_key = COLUMNS["objectid"]
@@ -416,34 +484,45 @@ def update_reports(layer, updates, backup_dir=BACKUP_DIR):
         else:
             logger.warning("Champ inconnu dans la couche, ignoré : %s", field)
 
-    result = {"success": 0, "failure": 0, "skipped": len(updates) - len(features), "errors": []}
+    result = empty_result(skipped=len(updates) - len(features))
     if not features:
         logger.info("Aucune mise à jour à envoyer.")
         return result
 
-    # 2. Sauvegarde obligatoire avant toute écriture
-    backup_layer(layer, backup_dir)
+    # 2. Sauvegarde obligatoire avant toute écriture (état actuel complet de la couche)
+    current = _read_all(layer)
+    backup_layer(layer, backup_dir, data=current)
 
-    # 3. Envoi par lots ; rollback désactivé pour connaître le résultat de chaque entité
+    # 3. Jamais d'écrasement des champs « remplis si vides », d'après l'état actuel
+    features = _keep_existing_values(features, current, oid_field, result)
+
+    # 4. Envoi par lots ; rollback désactivé pour connaître le résultat de chaque entité
     for start in range(0, len(features), BATCH_SIZE):
         batch = features[start:start + BATCH_SIZE]
         try:
             response = layer.edit_features(updates=batch, rollback_on_failure=False)
         except Exception as error:
+            if _is_permission_error(error):
+                # Droits insuffisants : on s'arrête, aucun nouvel essai
+                raise WritePermissionError(f"écriture refusée par ArcGIS ({error})", result) from error
             result["failure"] += len(batch)
             result["errors"] += [{"objectid": f["attributes"][oid_field], "error": str(error)} for f in batch]
             continue
 
+        denied = None
         for item in response.get("updateResults", []):
             if item.get("success"):
                 result["success"] += 1
+                result["updated"].append(item.get("objectId"))
             else:
                 error = item.get("error") or {}
+                description = error.get("description") or str(error)
                 result["failure"] += 1
-                result["errors"].append({
-                    "objectid": item.get("objectId"),
-                    "error": error.get("description") or str(error),
-                })
+                result["errors"].append({"objectid": item.get("objectId"), "error": description})
+                if error.get("code") == 403 or _is_permission_error(description):
+                    denied = description
+        if denied:
+            raise WritePermissionError(f"écriture refusée par ArcGIS ({denied})", result)
 
     logger.info("Mises à jour : %d réussies, %d échouées, %d ignorées",
                 result["success"], result["failure"], result["skipped"])

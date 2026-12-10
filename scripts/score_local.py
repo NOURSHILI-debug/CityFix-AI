@@ -47,9 +47,9 @@ def main():
     # Hotspots puis score (le score utilise la colonne hotspot)
     hotspot = CONFIG["hotspot"]
     df = detect_hotspots(df, now=now)
-    df = score_dataframe(df, now=now, gravity_source=CONFIG["gravity_source"])
+    df = score_dataframe(df, now=now)
     print(f"Hotspots : eps = {hotspot['eps_m']} m, min_samples = {hotspot['min_samples']}, "
-          f"fenêtre = {hotspot['window_days']} jours, gravité = {CONFIG['gravity_source']}")
+          f"fenêtre = {hotspot['window_days']} jours")
     print(f"Signalements en hotspot : {df[hotspot_col].sum()}")
 
     # Distribution des scores (signalements ouverts)

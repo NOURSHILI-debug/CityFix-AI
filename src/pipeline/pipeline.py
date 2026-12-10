@@ -3,16 +3,18 @@ Pipeline CityFix-AI (R4), de bout en bout :
 
 1. chargement des signalements (ArcGIS, ou fichier local en mode hors ligne) ;
 2. IA : classification des photos pas encore traitées (classify() de R3) ;
+   gravité : remplie SEULEMENT si elle est vide (gravité IA, sinon gravite_fallback), jamais écrasée ;
 3. remplissage spatial des quartiers / distances vides (ou rappel du script de R1) ;
 4. hotspots puis score de priorité de tous les signalements ouverts ;
    tournée d'intervention (top N des statuts tour_statuts) ;
    exports GeoJSON à chaque exécution : hotspots.geojson, tournee_arrets.geojson, tournee_itineraire.geojson ;
-5. envoi à ArcGIS des SEULS champs modifiés (sauvegarde avant écriture) ;
+5. aperçu pipeline_preview.csv, puis envoi à ArcGIS des SEULS champs modifiés (sauvegarde avant écriture) ;
+   traçabilité de chaque gravité remplie (logs/pipeline.log + gravite_remplie_log.csv) ;
 6. résumé.
 
-Champs écrits (s'ils existent dans la couche) : categorie_ia, confiance_ia, gravite_ia, quartier,
-dist_ecole_m, dist_hopital_m, hotspot, score_priorite, ordre_tournee.
-Jamais statut, date_resolution ni les champs citoyens.
+Champs écrits (s'ils existent dans la couche) : categorie_ia, confiance_ia, gravite (si vide),
+quartier, dist_ecole_m, dist_hopital_m, hotspot, score_priorite, ordre_tournee.
+Jamais statut, date_resolution ni les champs citoyens ; jamais une gravité déjà remplie.
 """
 
 import logging
@@ -22,11 +24,13 @@ import numpy as np
 import pandas as pd
 
 from src.ai.classification import load_classify, pick_best_detection
-from src.config import COLUMNS, CONFIG, FIELDS, GRAVITY_SOURCES, ROOT_DIR
+from src.config import COLUMNS, CONFIG, FIELDS, ROOT_DIR, get_item_id
 from src.data.preprocessing import is_missing, load_reports_local, open_mask, to_utc_timestamp
 from src.gis.arcgis_client import (
+    WritePermissionError,
     connect,
     download_photo,
+    empty_result,
     fetch_reference,
     fetch_reports,
     get_layer,
@@ -39,11 +43,17 @@ from src.prioritization.scoring import score_dataframe
 
 logger = logging.getLogger(__name__)
 
+# Une ligne par gravité remplie (traçabilité R5) ; run_pipeline.py n'envoie ce journal
+# que dans logs/pipeline.log, pas dans la console
+GRAVITY_LOGGER_NAME = "src.pipeline.gravite"
+gravity_logger = logging.getLogger(GRAVITY_LOGGER_NAME)
+
 R1_SCRIPT = ROOT_DIR / "scripts" / "R1" / "jointure_2_2.py"
 SAMPLE_DIR = ROOT_DIR / "data" / "sample"
 OFFLINE_PHOTO_DIR = SAMPLE_DIR / "photos"            # hors ligne : photos nommées <objectid>.jpg
 PHOTO_DIR = ROOT_DIR / "data" / "processed" / "photos"
 PREVIEW_PATH = ROOT_DIR / "data" / "processed" / "pipeline_preview.csv"
+GRAVITY_LOG_PATH = ROOT_DIR / "data" / "processed" / "gravite_remplie_log.csv"
 EXPORT_DIR = ROOT_DIR / "data" / "processed"         # GeoJSON des hotspots et de la tournée
 BACKUP_DIR = ROOT_DIR / "data" / "backups"
 
@@ -51,11 +61,16 @@ PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png")
 SCORE_BINS = [0, 20, 40, 60, 80, 100]
 
 # Champs que le pipeline peut écrire (noms logiques) ; aucun n'est un champ citoyen
-AI_FIELDS = ["categorie_ia", "confiance_ia", "gravite_ia"]
+AI_FIELDS = ["categorie_ia", "confiance_ia"]
+GRAVITY_FIELDS = ["gravite"]                          # seulement si vide (fill_only_fields)
 SPATIAL_FIELDS = ["quartier", "dist_ecole_m", "dist_hopital_m"]
 SCORE_FIELDS = ["hotspot", "score_priorite"]
 TOUR_FIELDS = ["ordre_tournee"]
-UPDATABLE_FIELDS = AI_FIELDS + SPATIAL_FIELDS + SCORE_FIELDS + TOUR_FIELDS
+UPDATABLE_FIELDS = AI_FIELDS + GRAVITY_FIELDS + SPATIAL_FIELDS + SCORE_FIELDS + TOUR_FIELDS
+
+# Colonnes du journal CSV des gravités remplies
+GRAVITY_LOG_COLUMNS = ["horodatage_utc", COLUMNS["objectid"], FIELDS["gravite"], "source",
+                       FIELDS["confiance_ia"], FIELDS["categorie_ia"], "resultat"]
 
 
 # -----------------------------------------------------
@@ -91,6 +106,15 @@ def _local_photo(photo_dir, objectid):
     return None
 
 
+def _display(path):
+    """Chemin lisible : relatif à la racine du dépôt si possible, avec des « / »."""
+    path = Path(path)
+    try:
+        return path.resolve().relative_to(ROOT_DIR).as_posix()
+    except ValueError:
+        return str(path)
+
+
 # -----------------------------------------------------
 # 2. IA (load_classify et pick_best_detection : src/ai/classification.py)
 # -----------------------------------------------------
@@ -99,11 +123,12 @@ def run_ai_step(df, photo_ids, get_photo, limit=None, classify_fn=None):
     """
     Classe les photos des signalements dont categorie_ia ET confiance_ia sont vides
     (confiance_ia = 0 marque une photo déjà traitée sans détection).
-    N'écrit que categorie_ia, confiance_ia et gravite_ia (si le champ existe).
+    N'écrit que categorie_ia et confiance_ia. La gravité de la meilleure détection est
+    gardée dans stats["gravity"] (index -> valeur) pour run_gravity_step.
     """
-    stats = {"processed": 0, "empty": 0, "errors": 0, "by_class": {}, "confidences": [], "skipped": None}
-    oid, cat, conf, grav_ia = COLUMNS["objectid"], FIELDS["categorie_ia"], FIELDS["confiance_ia"], FIELDS["gravite_ia"]
-    has_gravite_ia = grav_ia in df.columns
+    stats = {"processed": 0, "empty": 0, "errors": 0, "by_class": {}, "confidences": [],
+             "skipped": None, "gravity": {}}
+    oid, cat, conf = COLUMNS["objectid"], FIELDS["categorie_ia"], FIELDS["confiance_ia"]
 
     for col in (cat, conf):
         if col not in df.columns:
@@ -143,7 +168,7 @@ def run_ai_step(df, photo_ids, get_photo, limit=None, classify_fn=None):
         stats["processed"] += 1
         best = pick_best_detection(detections)
         if best is None:
-            # Aucune détection : catégorie vide, confiance 0, gravité IA laissée vide
+            # Aucune détection : catégorie vide, confiance 0 (photo marquée comme traitée)
             df.at[index, cat] = None
             df.at[index, conf] = 0.0
             stats["empty"] += 1
@@ -152,13 +177,81 @@ def run_ai_step(df, photo_ids, get_photo, limit=None, classify_fn=None):
 
         df.at[index, cat] = best["categorie_ia"]
         df.at[index, conf] = float(best["confiance_ia"])
-        if has_gravite_ia and best.get("gravite") in (1, 2, 3):
-            df.at[index, grav_ia] = int(best["gravite"])
+        stats["gravity"][index] = best.get("gravite")   # gravité IA : écrite seulement si gravite est vide
         stats["by_class"][best["categorie_ia"]] = stats["by_class"].get(best["categorie_ia"], 0) + 1
         stats["confidences"].append(float(best["confiance_ia"]))
         logger.info("IA : signalement %s -> %s (%.2f)", objectid, best["categorie_ia"], best["confiance_ia"])
 
     return df, stats
+
+
+def run_gravity_step(df, ai_gravity, now):
+    """
+    Remplit gravite UNIQUEMENT là où elle est vide ; une valeur existante n'est jamais modifiée.
+    - gravité de la meilleure détection IA de ce passage si elle vaut 1, 2 ou 3 : source « ia » ;
+    - sinon (pas de photo, aucune détection, poids absents, photo non traitée) :
+      gravite_fallback de fields.yaml, source « fallback ».
+    Retourne (df, filled) : filled = une ligne de traçabilité par gravité remplie.
+    """
+    col = FIELDS["gravite"]
+    if col not in df.columns:
+        logger.warning("Gravité : champ %s absent de la source, non rempli.", col)
+        return df, []
+
+    oid, cat, conf = COLUMNS["objectid"], FIELDS["categorie_ia"], FIELDS["confiance_ia"]
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    filled = []
+    for index in df.index[df[col].isna()]:
+        value = ai_gravity.get(index)
+        if not is_missing(value) and value in (1, 2, 3):
+            value, source = int(value), "ia"
+        else:
+            value, source = CONFIG["gravite_fallback"], "fallback"
+        df.at[index, col] = value
+        filled.append({
+            "horodatage_utc": stamp, oid: df.at[index, oid], col: value, "source": source,
+            conf: df.at[index, conf] if conf in df.columns else None,
+            cat: df.at[index, cat] if cat in df.columns else None,
+        })
+
+    n_ai = sum(1 for row in filled if row["source"] == "ia")
+    logger.info("Gravité : %d gravité(s) vide(s) remplie(s) (ia : %d, fallback : %d).",
+                len(filled), n_ai, len(filled) - n_ai)
+    return df, filled
+
+
+def _text(value):
+    """Valeur pour une ligne de journal (vide -> chaîne vide)."""
+    return "" if is_missing(value) else value
+
+
+def log_filled_gravity(filled, outcome, path):
+    """
+    Traçabilité (R5) de chaque gravité remplie par le pipeline :
+    - une ligne dans logs/pipeline.log (journal GRAVITY_LOGGER_NAME) ;
+    - une ligne dans le CSV `path` (ajout à la fin, en-tête si le fichier est nouveau).
+    outcome(objectid) -> resultat : dry-run, hors-ligne, ecrit ou non-ecrit.
+    """
+    if not filled:
+        return None
+    oid, grav = COLUMNS["objectid"], FIELDS["gravite"]
+    conf, cat = FIELDS["confiance_ia"], FIELDS["categorie_ia"]
+
+    rows = pd.DataFrame(filled)
+    rows["resultat"] = rows[oid].map(outcome)
+    for row in rows.to_dict("records"):
+        gravity_logger.info(
+            "Gravité remplie : objectid=%s gravite=%s source=%s confiance_ia=%s categorie_ia=%s "
+            "horodatage_utc=%s resultat=%s",
+            row[oid], row[grav], row["source"], _text(row[conf]), _text(row[cat]),
+            row["horodatage_utc"], row["resultat"])
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new_file = not path.exists() or path.stat().st_size == 0
+    rows[GRAVITY_LOG_COLUMNS].to_csv(path, mode="a", header=new_file, index=False,
+                                     lineterminator="\n", encoding="utf-8")
+    return path
 
 
 # -----------------------------------------------------
@@ -238,8 +331,11 @@ def compute_updates(original, final, writable_columns):
     """
     Liste des mises à jour {objectid, champ: nouvelle valeur} contenant
     UNIQUEMENT les champs modifiés, parmi les champs existant dans la source.
+    Erreur si un champ protégé est écrit, ou si une valeur « remplie si vide » (gravite)
+    déjà présente a changé.
     """
     protected = {FIELDS[name] for name in CONFIG["protected_fields"]}
+    fill_only = {FIELDS[name] for name in CONFIG["fill_only_fields"]}
     fields = [FIELDS[name] for name in UPDATABLE_FIELDS if FIELDS[name] in writable_columns]
     if protected & set(fields):
         raise RuntimeError(f"Champ protégé dans les champs écrits : {protected & set(fields)}")
@@ -249,12 +345,39 @@ def compute_updates(original, final, writable_columns):
     for index in final.index:
         changes = {}
         for col in fields:
-            new = final.at[index, col]
-            if not _same(original.at[index, col], new):
-                changes[col] = None if is_missing(new) else new
+            old, new = original.at[index, col], final.at[index, col]
+            if _same(old, new):
+                continue
+            if col in fill_only and not is_missing(old):
+                raise RuntimeError(f"{col} déjà rempli ({old}) pour l'objectid {final.at[index, oid]} : "
+                                   "une valeur existante n'est jamais écrasée")
+            changes[col] = None if is_missing(new) else new
         if changes:
             updates.append({oid: final.at[index, oid], **changes})
     return updates
+
+
+def _write_preview(df, updates, path):
+    """Aperçu complet (toujours écrit) avec la liste des champs modifiés par signalement."""
+    oid = COLUMNS["objectid"]
+    changed = {u[oid]: ", ".join(k for k in u if k != oid) for u in updates}
+    preview = df.assign(champs_modifies=df[oid].map(changed).fillna(""))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    preview.to_csv(path, index=False, lineterminator="\n")
+
+
+def _permission_message(error, preview_path):
+    """Message en français quand ArcGIS refuse l'écriture (compte en consultation seule)."""
+    result = error.result
+    done = (f"{result['success']} mise(s) à jour écrite(s) avant l'arrêt" if result["success"]
+            else "Rien n'a été écrit")
+    detail = " ".join(str(error).split())   # message ArcGIS sur une ligne, sans trace d'appels
+    return (f"Écriture arrêtée : ce compte ArcGIS n'a que des droits de consultation sur la couche "
+            f"{CONFIG['arcgis']['layer_title']}. {done}.\n"
+            f"     Les modifications prévues sont dans l'aperçu : {_display(preview_path)}\n"
+            f"     {CONFIG['arcgis']['owner']}, propriétaire de la couche, peut lancer le script : "
+            f"python scripts/run_pipeline.py\n"
+            f"     Détail : {detail}")
 
 
 # -----------------------------------------------------
@@ -266,7 +389,7 @@ def _summary_text(df, info, ai, updates, write):
     is_open = open_mask(df) if len(df) else pd.Series(dtype=bool)
     score_col, hotspot_col = FIELDS["score_priorite"], FIELDS["hotspot"]
     lines = ["", "=== Résumé du pipeline ===",
-             f"Source : {info['source']}  |  filtre : {info['filter']}  |  gravité : {info['gravity_source']}",
+             f"Source : {info['source']}  |  filtre : {info['filter']}",
              f"Signalements chargés : {len(df)}  |  ouverts : {int(is_open.sum())}"]
 
     # IA
@@ -277,6 +400,14 @@ def _summary_text(df, info, ai, updates, write):
     if ai["by_class"]:
         classes = ", ".join(f"{k} : {v}" for k, v in sorted(ai["by_class"].items()))
         lines.append(f"     détections : {classes}  |  confiance moyenne : {np.mean(ai['confidences']):.2f}")
+
+    # Gravité remplie (gravite vide uniquement), par source
+    gravity = info["gravity"]
+    lines.append(f"Gravité remplie (gravite vide) : {gravity['total']} signalement(s)  |  "
+                 f"ia : {gravity['ia']}  |  fallback : {gravity['fallback']} "
+                 f"(valeur {CONFIG['gravite_fallback']})")
+    if gravity["path"]:
+        lines.append(f"     journal : {_display(gravity['path'])}")
 
     lines.append(f"Spatial : {info['spatial_filled']} signalement(s) complété(s)")
 
@@ -333,25 +464,27 @@ def _summary_text(df, info, ai, updates, write):
 # -----------------------------------------------------
 
 def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=False,
-        gravity_source=None, spatial_fill=True, now=None, classify_fn=None,
-        photo_dir=None, preview_path=PREVIEW_PATH, export_dir=EXPORT_DIR):
+        spatial_fill=True, now=None, classify_fn=None, photo_dir=None, item_id=None,
+        preview_path=None, export_dir=EXPORT_DIR, gravity_log_path=None):
     """
     Lance le pipeline et retourne un dict :
-    reports (DataFrame final), original (DataFrame chargé), updates, result (envoi), ai (stats).
+    reports (DataFrame final), original (DataFrame chargé), updates, result (envoi), ai (stats),
+    gravity_filled (traçabilité), permission_denied (écriture refusée par ArcGIS).
 
-    offline_path : fichier CSV/GeoJSON local ; jamais d'écriture ArcGIS dans ce mode.
-    dry_run      : tout calculer, ne rien écrire, enregistrer l'aperçu preview_path.
-    limit        : nombre maximum de photos analysées par l'IA.
-    classify_fn  : remplace classify() de R3 (tests).
-    export_dir   : dossier des GeoJSON des hotspots et de la tournée (toujours produits, même en dry-run).
+    offline_path     : fichier CSV/GeoJSON local ; jamais d'écriture ArcGIS dans ce mode.
+    dry_run          : tout calculer, ne rien écrire.
+    limit            : nombre maximum de photos analysées par l'IA.
+    classify_fn      : remplace classify() de R3 (tests).
+    item_id          : item de la couche (sinon ARCGIS_ITEM_ID du .env, sinon fields.yaml).
+    preview_path     : aperçu CSV, toujours écrit (défaut data/processed/pipeline_preview.csv).
+    export_dir       : dossier des GeoJSON des hotspots et de la tournée (toujours produits).
+    gravity_log_path : journal CSV des gravités remplies (défaut data/processed/gravite_remplie_log.csv).
     """
     if only_sim and only_real:
         raise ValueError("--only-sim et --only-real sont incompatibles")
-    gravity_source = gravity_source or CONFIG["gravity_source"]
-    if gravity_source not in GRAVITY_SOURCES:
-        raise ValueError(f"gravity_source invalide : {gravity_source!r}")
     now = pd.Timestamp.now(tz="UTC") if now is None else to_utc_timestamp(now)
-    preview_path = Path(preview_path)
+    preview_path = Path(preview_path or PREVIEW_PATH)
+    gravity_log_path = Path(gravity_log_path or GRAVITY_LOG_PATH)
     offline = offline_path is not None
     if offline and not dry_run:
         logger.info("Mode hors ligne : aucune écriture ArcGIS possible, équivalent à --dry-run.")
@@ -368,13 +501,13 @@ def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=
         source = f"fichier {offline_path}"
     else:
         gis = connect()
-        layer = get_layer(gis)
+        layer = get_layer(gis, item_id)
         where = _sim_where(only_sim, only_real)
         df = fetch_reports(layer, where).reset_index(drop=True)
         photo_ids = reports_with_photos(layer, where)
         photo_dir = Path(photo_dir or PHOTO_DIR)
         get_photo = lambda objectid: download_photo(layer, objectid, photo_dir)  # noqa: E731
-        source = f"ArcGIS {CONFIG['arcgis']['layer_title']}"
+        source = f"ArcGIS {CONFIG['arcgis']['layer_title']} (item {get_item_id(item_id)})"
     logger.info("Chargement : %d signalement(s) (%s).", len(df), source)
 
     original = df.copy()
@@ -383,15 +516,16 @@ def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=
     if missing_optional:
         logger.info("Champs optionnels absents de la source, non écrits : %s", ", ".join(missing_optional))
 
-    # 2. IA
+    # 2. IA, puis gravité (seulement là où elle est vide)
     df, ai_stats = run_ai_step(df, photo_ids, get_photo, limit, classify_fn)
+    df, gravity_filled = run_gravity_step(df, ai_stats["gravity"], now)
 
     # 3. Spatial
     df, spatial_filled = run_spatial_step(df, spatial_fill, offline, gis)
 
-    # 4. Hotspots puis score (le score lit la colonne hotspot)
+    # 4. Hotspots puis score (le score lit les colonnes hotspot et gravite)
     df = run_hotspot_step(df, now)
-    df = score_dataframe(df, now=now, gravity_source=gravity_source)
+    df = score_dataframe(df, now=now)
 
     # Export des hotspots (un point par hotspot, fichier écrit même s'il n'y en a aucun)
     hotspots_path, n_hotspots = export_hotspots(df, export_dir)
@@ -402,31 +536,50 @@ def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=
     stops_path, route_path, length_km = export_tour(stops, export_dir, now=now)
     logger.info("Tournée : %d arrêt(s), %.2f km ; exports %s, %s", len(stops), length_km, stops_path, route_path)
 
-    # 5. Modifications et écriture
+    # 5. Modifications, aperçu (toujours) et écriture
     updates = compute_updates(original, df, writable_columns)
-    result = {"success": 0, "failure": 0, "skipped": 0, "errors": []}
+    _write_preview(df, updates, preview_path)
+    result = empty_result()
+    permission_denied = False
     if dry_run or offline:
-        changed = {u[oid]: ", ".join(k for k in u if k != oid) for u in updates}
-        preview = df.assign(champs_modifies=df[oid].map(changed).fillna(""))
-        preview_path.parent.mkdir(parents=True, exist_ok=True)
-        preview.to_csv(preview_path, index=False, lineterminator="\n")
-        write = f"Dry-run : rien n'a été écrit. Aperçu : {preview_path}"
+        write = f"Dry-run : rien n'a été écrit. Aperçu : {_display(preview_path)}"
     elif updates:
-        # update_reports sauvegarde la couche dans data/backups/ avant d'écrire
-        result = update_reports(layer, updates, backup_dir=BACKUP_DIR)
-        write = f"Envoyées : {result['success']} réussie(s), {result['failure']} échouée(s)"
-        for error in result["errors"][:10]:
-            write += f"\n     échec objectid {error['objectid']} : {error['error']}"
+        try:
+            # update_reports sauvegarde la couche dans data/backups/ avant d'écrire
+            result = update_reports(layer, updates, backup_dir=BACKUP_DIR)
+            write = f"Envoyées : {result['success']} réussie(s), {result['failure']} échouée(s)"
+            for error in result["errors"][:10]:
+                write += f"\n     échec objectid {error['objectid']} : {error['error']}"
+        except WritePermissionError as error:
+            # Compte en consultation seule : arrêt propre, sans nouvel essai ni trace d'appels
+            permission_denied = True
+            result = error.result
+            logger.error(_permission_message(error, preview_path))
+            write = "Écriture arrêtée : droits de consultation seulement (voir le message ci-dessus)."
     else:
         write = "Rien à envoyer : aucune valeur modifiée."
 
+    # Traçabilité des gravités remplies, avec le résultat de l'écriture
+    if offline or dry_run:
+        mode = "hors-ligne" if offline else "dry-run"
+        outcome = lambda objectid: mode  # noqa: E731
+    else:
+        written = set(result["updated"]) - set(result["not_overwritten"])
+        gravity_sent = FIELDS["gravite"] in writable_columns
+        outcome = lambda objectid: "ecrit" if gravity_sent and objectid in written else "non-ecrit"  # noqa: E731
+    gravity_path = log_filled_gravity(gravity_filled, outcome, gravity_log_path)
+
     # 6. Résumé
-    info = {"source": source, "gravity_source": gravity_source, "spatial_filled": spatial_filled,
+    n_ai = sum(1 for row in gravity_filled if row["source"] == "ia")
+    info = {"source": source, "spatial_filled": spatial_filled,
             "filter": "SIM seulement" if only_sim else "réels seulement" if only_real else "tous",
             "hotspots_path": hotspots_path,
+            "gravity": {"total": len(gravity_filled), "ia": n_ai, "fallback": len(gravity_filled) - n_ai,
+                        "path": gravity_path},
             "tour": {"stops": stops, "length_km": length_km, "paths": (stops_path, route_path),
                      "written": FIELDS["ordre_tournee"] in writable_columns}}
     logger.info(_summary_text(df, info, ai_stats, updates, write))
 
     return {"reports": df, "original": original, "updates": updates, "result": result, "ai": ai_stats,
+            "gravity_filled": gravity_filled, "permission_denied": permission_denied,
             "tour": stops, "exports": (stops_path, route_path), "hotspots_export": hotspots_path}

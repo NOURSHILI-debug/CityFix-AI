@@ -31,7 +31,7 @@ MIN_SIDE_PX = 640              # taille d'entraînement du modèle (imgsz=640 da
 NO_DETECTION = "AUCUNE"        # colonne « aucune détection » de la matrice de confusion
 LABEL_COLUMNS = ["filename", "true_categorie", "my_gravite"]
 RESULT_COLUMNS = ["filename", "width", "height", "true_categorie", "categorie_ia", "confiance_ia",
-                  "gravite_ia", "my_gravite", "nb_detections", "correct", "annotated_image"]
+                  "gravite_predite", "my_gravite", "nb_detections", "correct", "annotated_image"]
 CSV_ENCODING = "utf-8-sig"     # avec BOM : Excel affiche correctement les accents
 SIZE_GROUPS = {"all": "Toutes les photos", "large": "Sans les photos < {px} px", "small": "Photos < {px} px seulement"}
 
@@ -181,7 +181,7 @@ def evaluate_photos(photos, labels, classify_fn, min_side=MIN_SIDE_PX):
             "true_categorie": true_categorie,
             "categorie_ia": categorie_ia,
             "confiance_ia": best.get("confiance_ia") if best else None,
-            "gravite_ia": best.get("gravite") if best else None,
+            "gravite_predite": best.get("gravite") if best else None,
             "my_gravite": label.get("my_gravite"),
             "nb_detections": len(detections),
             "correct": None if true_categorie is None else ("yes" if categorie_ia == true_categorie else "no"),
@@ -197,7 +197,7 @@ def evaluate_photos(photos, labels, classify_fn, min_side=MIN_SIDE_PX):
                            min(width, height), min_side)
 
     results = pd.DataFrame(rows, columns=RESULT_COLUMNS)
-    for column in ("width", "height", "nb_detections", "gravite_ia", "my_gravite"):
+    for column in ("width", "height", "nb_detections", "gravite_predite", "my_gravite"):
         results[column] = results[column].astype("Int64")
     results["confiance_ia"] = results["confiance_ia"].astype(float)
     return results, errors
@@ -215,11 +215,11 @@ def _accuracy(subset):
 
 
 def _gravity_agreement(subset):
-    """Accord gravite_ia / my_gravite : {"n", "exact", "mae", "bias"} (bias > 0 : l'IA surestime)."""
-    both = subset[subset["gravite_ia"].notna() & subset["my_gravite"].notna()]
+    """Accord gravite_predite / my_gravite : {"n", "exact", "mae", "bias"} (bias > 0 : l'IA surestime)."""
+    both = subset[subset["gravite_predite"].notna() & subset["my_gravite"].notna()]
     if both.empty:
         return {"n": 0, "exact": None, "mae": None, "bias": None}
-    diff = both["gravite_ia"].astype(float) - both["my_gravite"].astype(float)
+    diff = both["gravite_predite"].astype(float) - both["my_gravite"].astype(float)
     return {"n": len(both), "exact": float((diff == 0).mean()), "mae": float(diff.abs().mean()),
             "bias": float(diff.mean())}
 
@@ -316,7 +316,7 @@ def photo_table(results, min_side=MIN_SIDE_PX):
             "IA": _text(r["categorie_ia"], "aucune"),
             "confiance": _num(None if pd.isna(r["confiance_ia"]) else r["confiance_ia"]),
             "détections": r["nb_detections"],
-            "gravité IA / R4": f"{_text(r['gravite_ia'])} / {_text(r['my_gravite'])}",
+            "gravité IA / R4": f"{_text(r['gravite_predite'])} / {_text(r['my_gravite'])}",
             "correct": {"yes": "oui", "no": "non"}.get(_text(r["correct"]), "-"),
         })
     return pd.DataFrame(rows)

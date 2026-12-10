@@ -20,7 +20,10 @@ and the dataset scripts (`scripts/merge_datasets.py`, `validate_dataset.py`, `an
 Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 
 ## ArcGIS layers
+- Organisation: **https://supcom.maps.arcgis.com** (`ARCGIS_URL` in `.env`).
 - **One central editable hosted layer** `signalements_cityfix`, item ID `c152c15341d844808844a03305f969c2`, with photo attachments.
+  Owner: Ines (write rights). The item ID can be overridden by `ARCGIS_ITEM_ID` in `.env`, itself overridden by
+  `--item-id` (`run_pipeline.py`, `check_arcgis.py`); resolved by `get_item_id()` in `src/config.py`.
 - `signalements_public` is a **read-only view: never write to it**.
 - Reference layers in the `CityFix` folder: `limites_zone`, `quartiers` (15 polygons),
   `ecoles`, `hopitaux` (points, with a 3 km margin around the zone). Found by `item_id`
@@ -37,8 +40,7 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 | `date_signalement`, `date_resolution` | Date, stored in UTC | |
 | `categorie_ia` | same domain as `categorie` | R3/R4 |
 | `confiance_ia` | Double 0–1 | R3/R4 |
-| `gravite` | Integer 1–3 | citizen |
-| `gravite_ia` | Integer 1–3 | AI. REQUESTED, may not exist yet |
+| `gravite` | Integer 1–3 | the ONLY gravity field (no gravity question in the form). Filled by the pipeline only when empty, never overwritten |
 | `score_priorite` | Double | R4 |
 | `statut` | NOUVEAU / EN_COURS / RESOLU, default NOUVEAU | changed by field agents |
 | `quartier` | Text | R1 |
@@ -47,7 +49,8 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 | `ordre_tournee` | Integer | R4. REQUESTED |
 | `taille_nid_de_poule`, `danger_usagers`, `type_dechets` | conditional citizen fields | citizen |
 
-- Optional (REQUESTED) fields `gravite_ia`, `hotspot`, `ordre_tournee`: code must work when they are missing.
+- Optional (REQUESTED) fields `hotspot`, `ordre_tournee`: code must work when they are missing.
+- There is **no `gravite_ia` field** (final team decision, validated by R5): one gravity field, `gravite`.
 - R1 fills `quartier` and the distances with her script `jointure_2_2.py --vides` (may later land in `scripts/R1/`).
 - **Open report** = `statut <> 'RESOLU'`.
 - **400 simulated points**: `description` starts with `[SIM]`. In ArcGIS SQL `[SIM]` is a character class,
@@ -56,11 +59,12 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 
 ## Config: never hard-code field names
 - `config/fields.yaml` is the single source of field names (logical → real; identical today), status values,
-  SIM filter, item ID, reference layers (item ID, title, name field), CRS, hotspot params, `gravity_source`, depot.
+  SIM filter, item ID and owner, reference layers (item ID, title, name field), `protected_fields`,
+  `fill_only_fields` (`[gravite]`), `gravite_fallback` (2), CRS, hotspot params, depot.
 - Load it via `src/config.py`: `from src.config import CONFIG, FIELDS, COLUMNS, get_arcgis_credentials`.
   Use `FIELDS["statut"]`, never the literal `"statut"`.
-- Credentials: `.env` (template `.env.example`: `ARCGIS_URL`, `ARCGIS_USERNAME`). If `ARCGIS_PASSWORD` is unset,
-  `get_arcgis_credentials()` asks with `getpass`.
+- Credentials: `.env` (template `.env.example`: `ARCGIS_URL=https://supcom.maps.arcgis.com`, `ARCGIS_USERNAME`,
+  optional `ARCGIS_ITEM_ID`). If `ARCGIS_PASSWORD` is unset, `get_arcgis_credentials()` asks with `getpass`.
 
 ## Dates
 - All Python dates are **timezone-aware UTC**. ArcGIS returns dates as **epoch milliseconds in UTC**.
@@ -69,15 +73,19 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 - `classify(photo_path)` returns a **LIST** of detections, possibly **empty**. Each detection is a dict with
   `categorie_ia`, `confiance_ia`, `gravite`, `bbox` (plus aliases `class_id`, `categorie`, `confiance`:
   **never write aliases to ArcGIS**). The pipeline must pick one detection per photo.
-- The detection's `gravite` is the **AI** gravity → goes to `gravite_ia` (if the field exists), **never** to the citizen `gravite`.
+- The detection's `gravite` is the **AI** gravity. It goes into `gravite` **only when `gravite` is empty**; an existing
+  value is **never overwritten** (the 400 [SIM] points keep theirs). If `gravite` is empty and the AI gives nothing
+  (no photo, no detection, missing weights), the pipeline writes `gravite_fallback` (2). `confiance_ia` empty or 0
+  then shows the gravity is not from the AI. Every filled gravity is logged (see the pipeline below).
+  Cette gravité est estimée par l'IA (heuristique sur la taille de la boîte) et n'est pas validée : à préciser dans le rapport.
 - Loads the YOLO model **at import** (slow, needs the weights) and writes an annotated image to
   `results/R3/predictions/` on each call (git-ignored). Raises `FileNotFoundError` if the photo is missing.
 - Classes: ROAD_CRACK, POTHOLE, WASTE (identical to the layer domain). Test precision ≈ 66 %. The gravity heuristic (box area) is not validated.
 
 ## Priority score (charter)
 `score = 100 × (0.40·G + 0.25·P + 0.20·H + 0.15·A)`
-- G = 0.33 / 0.66 / 1.0 for gravite 1 / 2 / 3; empty or invalid → treated as 1 with a warning
-  (citizen `gravite` by default; `gravity_source: citizen | ai | max` in config; AI gravity not validated yet).
+- G = 0.33 / 0.66 / 1.0 for `gravite` 1 / 2 / 3 (the single gravity field); empty or invalid → treated as 1
+  with a warning (the pipeline fills empty values before scoring).
 - P = 1 if min(dist_ecole_m, dist_hopital_m) ≤ 200, 0 if ≥ 1000, linear in between.
 - H = hotspot (0/1). A = min(age_days / 30, 1).
 - Hotspots: DBSCAN, `eps_m: 250`, `min_samples: 8`, `window_days: 30` (config).
@@ -85,6 +93,8 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 
 ## Rules
 - **Never edit** `statut`, `date_resolution` or citizen fields.
+- `gravite` (`fill_only_fields`): written **only when empty**, never overwritten. Enforced twice: `compute_updates`
+  raises if a non-empty value changes, and `update_reports` drops it when the layer's CURRENT value is not empty.
 - **Always back up before writing** to ArcGIS (`data/backups/`, git-ignored).
 - **Never print or log passwords.**
 - Code style: simple Python, comments in French.
@@ -93,7 +103,8 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 - `src/data/preprocessing.py`: `load_reports_local`, `to_utc_series`, `to_utc_timestamp` (datetime / Timestamp / epoch ms),
   `open_mask(df)` (statut <> RESOLU; an empty statut counts as open).
 - `src/prioritization/scoring.py`: pure functions `g_component`, `p_component`, `a_component`, `priority_score`,
-  `pick_gravity`, `score_dataframe` (rescores open reports only; resolved keep their value). Weights are constants at the top.
+  `score_dataframe(df, now)` (reads `gravite`; rescores open reports only; resolved keep their value).
+  Weights are constants at the top.
 - `src/gis/spatial_analysis.py`: `haversine_m`, `detect_hotspots` (DBSCAN haversine on open reports of the last
   `window_days`; adds `hotspot` 0/1 and `cluster_id`, -1 = none), `hotspot_summary`,
   `fill_spatial` (fills only EMPTY quartier/distances, R1's method: UTM 32N, 0.1 m, nearest quartier if outside).
@@ -107,16 +118,28 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   (points → lat/lon; quartiers → shapely `geometry` column, usable directly by `fill_spatial`), `download_photo`,
   `count_reports_with_photos`, `backup_layer`, `update_reports`.
 - `update_reports` refuses `protected_fields` (config) and views (`signalements_public`), drops fields missing from
-  the layer with a warning, always backs up to `data/backups/` first, sends batches of 100 with `rollback_on_failure=False`.
+  the layer with a warning, always backs up to `data/backups/` first, never overwrites a non-empty `fill_only_fields`
+  value of the live layer, sends batches of 100 with `rollback_on_failure=False`. Permission error (403,
+  "not authorized", "does not have permissions") → `WritePermissionError` at once, no retry. Returns
+  `success`, `failure`, `skipped`, `errors`, `updated`, `not_overwritten` (`empty_result()` gives the empty shape).
 - `scripts/check_arcgis.py`: READ-ONLY check of the live layer (fields vs config, counts, empty spatial fields,
   reference layers with their fields and chosen name field, photos). Never add writes to it.
 - `tests/test_arcgis_client.py` uses fake layer objects: no network needed.
 - `src/pipeline/pipeline.py` `run(...)` + CLI `scripts/run_pipeline.py` (flags: `--dry-run`, `--offline PATH`,
-  `--limit N` = max photos sent to the AI, `--only-sim`/`--only-real`, `--gravity-source`, `--no-spatial-fill`):
-  load → AI → spatial → hotspots → score → send ONLY changed fields → summary. Logs: console + `logs/pipeline.log`.
+  `--limit N` = max photos sent to the AI, `--only-sim`/`--only-real`, `--item-id`, `--no-spatial-fill`):
+  load → AI → gravity → spatial → hotspots → score → preview → send ONLY changed fields → gravity log → summary.
+  Logs: console + `logs/pipeline.log`. `data/processed/pipeline_preview.csv` is ALWAYS written (column `champs_modifies`).
   - AI: reports with an image attachment AND empty `categorie_ia` AND empty `confiance_ia`
     (no detection → `categorie_ia` None, `confiance_ia` 0, which marks the photo as done). Best = max `confiance_ia`.
     `classify` is imported lazily, only if there is a photo; missing weights → warning, step skipped.
+  - Gravity (`run_gravity_step`): every EMPTY `gravite` gets the best detection's gravity of this run (source `ia`),
+    else `gravite_fallback` (source `fallback`). Non-empty values are never touched.
+  - Traceability (required by R5), `log_filled_gravity`: one line per filled gravity in `logs/pipeline.log`
+    (logger `src.pipeline.gravite`, kept out of the console) and appended to `data/processed/gravite_remplie_log.csv`
+    (header once): `horodatage_utc, objectid, gravite, source, confiance_ia, categorie_ia, resultat`
+    (`resultat` = dry-run / hors-ligne / ecrit / non-ecrit). The summary prints the count per source.
+  - Write refused (view-only account): the pipeline stops writing cleanly, logs one French message (view rights only,
+    preview path, the owner Ines can run the script), no traceback; `output["permission_denied"]`, CLI exit code 1.
   - Spatial: if `scripts/R1/jointure_2_2.py` exists, only a reminder to run it with `--vides`; else `fill_spatial`.
   - Hotspot/score written for open reports only; resolved keep their values. Only fields existing in the source are written.
   - Offline mode never writes to ArcGIS (acts as dry-run); references = `data/sample/fake_*`;
@@ -137,7 +160,8 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 - `src/ai/evaluation.py` + `scripts/eval_real_photos.py --photos data/real_photos/ [--labels ...]`: evaluates R3's model
   on real photos. Labels CSV `filename, true_categorie, my_gravite` (`,` or `;`, UTF-8 or Windows-1252 from Excel);
   if missing, a template is created and the script stops. Warns when the smaller side is < 640 px (training size).
-  Outputs `data/processed/eval_real_photos.csv` and `eval_real_photos.md` (French report for R3).
+  Outputs `data/processed/eval_real_photos.csv` and `eval_real_photos.md` (French report for R3); the model's
+  gravity is the column `gravite_predite`, compared with `my_gravite`.
   Correct = best detection has the true category (no detection = wrong). `data/real_photos/` is git-ignored.
 - `data/sample/photos/` (local offline test photos) is git-ignored: never commit photos.
 - Tests: `pytest` from the repo root (`pytest.ini` sets `pythonpath = .`).
