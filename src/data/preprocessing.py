@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from pyproj import Transformer
 
-from src.config import CONFIG, FIELDS, COLUMNS
+from src.config import CONFIG, CREATION_DATE, FIELDS, COLUMNS
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +152,20 @@ def to_utc_timestamp(value):
     return timestamp.tz_convert("UTC")
 
 
+def report_dates(df):
+    """
+    Date de chaque signalement, en UTC : date_signalement, ou CreationDate (editor tracking
+    ArcGIS, toujours remplie) quand elle est vide. Retourne (dates, secours) : secours est vrai
+    là où CreationDate a été utilisée. Ne modifie jamais df (date_signalement n'est pas écrite).
+    """
+    empty = pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns, UTC]")
+    dates = to_utc_series(df[FIELDS["date_signalement"]]) if FIELDS["date_signalement"] in df.columns else empty
+    if CREATION_DATE not in df.columns:
+        return dates, pd.Series(False, index=df.index)
+    fallback = dates.isna() & to_utc_series(df[CREATION_DATE]).notna()
+    return dates.where(~fallback, to_utc_series(df[CREATION_DATE])), fallback
+
+
 def open_mask(df):
     """
     Masque des signalements ouverts : statut <> RESOLU.
@@ -195,8 +209,8 @@ def convert_types(df):
     """Convertit dates, entiers et réels selon field_types de fields.yaml."""
     types = CONFIG["field_types"]
 
-    for name in types["dates"]:
-        col = FIELDS[name]
+    # Dates de fields.yaml + CreationDate (editor tracking) si elle est présente
+    for col in [FIELDS[name] for name in types["dates"]] + [CREATION_DATE]:
         if col in df.columns:
             before = df[col].notna().sum()
             df[col] = to_utc_series(df[col])

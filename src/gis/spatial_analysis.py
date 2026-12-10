@@ -19,7 +19,7 @@ from shapely.geometry import Point, shape
 from sklearn.cluster import DBSCAN
 
 from src.config import CONFIG, FIELDS, COLUMNS
-from src.data.preprocessing import json_value, open_mask, to_utc_series, to_utc_timestamp
+from src.data.preprocessing import json_value, open_mask, report_dates, to_utc_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,9 @@ OUTSIDE_COLUMN = "hors_quartier"
 
 # Rayon terrestre moyen, en mètres (le même pour haversine et DBSCAN)
 EARTH_RADIUS_M = 6_371_000
+
+# Valeur par défaut de detect_hotspots(window_days) : « prendre fields.yaml » (None = aucune fenêtre)
+_FROM_CONFIG = object()
 
 # WGS84 (lon, lat) -> UTM 32N (mètres), comme le script de R1
 _TO_UTM = Transformer.from_crs(4326, CONFIG["crs_metric"], always_xy=True)
@@ -51,27 +54,31 @@ def haversine_m(lat1, lon1, lat2, lon2):
 # Hotspots
 # -----------------------------------------------------
 
-def detect_hotspots(df, eps_m=None, min_samples=None, window_days=None, now=None):
+def detect_hotspots(df, eps_m=None, min_samples=None, window_days=_FROM_CONFIG, now=None):
     """
     Détecte les hotspots avec DBSCAN (distance haversine).
 
-    Seuls les signalements ouverts des window_days derniers jours sont utilisés.
+    Seuls les signalements ouverts des window_days derniers jours sont utilisés (date du
+    signalement : date_signalement, sinon CreationDate) ; window_days None = aucune fenêtre.
     Retourne une copie avec hotspot (0/1) et cluster_id (-1 = aucun) pour chaque ligne ;
     les lignes non utilisées valent 0 / -1.
-    Paramètres vides -> valeurs de fields.yaml (section hotspot).
+    Paramètres non donnés -> valeurs de fields.yaml (section hotspot).
     """
     params = CONFIG["hotspot"]
     eps_m = params["eps_m"] if eps_m is None else eps_m
     min_samples = params["min_samples"] if min_samples is None else min_samples
-    window_days = params["window_days"] if window_days is None else window_days
+    window_days = params["window_days"] if window_days is _FROM_CONFIG else window_days
     now = pd.Timestamp.now(tz="UTC") if now is None else to_utc_timestamp(now)
 
     df = df.copy()
     lat, lon, cluster_col = COLUMNS["lat"], COLUMNS["lon"], COLUMNS["cluster_id"]
 
-    # Lignes utilisées : ouvertes, récentes et localisées
-    dates = to_utc_series(df[FIELDS["date_signalement"]])
-    recent = dates >= now - pd.Timedelta(days=window_days)
+    # Lignes utilisées : ouvertes, récentes (si fenêtre) et localisées
+    if window_days is None:
+        recent = pd.Series(True, index=df.index)
+    else:
+        dates, _ = report_dates(df)
+        recent = dates >= now - pd.Timedelta(days=window_days)
     used = open_mask(df) & recent & df[lat].notna() & df[lon].notna()
 
     df[cluster_col] = -1

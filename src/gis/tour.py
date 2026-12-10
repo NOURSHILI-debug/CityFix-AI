@@ -2,7 +2,8 @@
 Tournée d'intervention CityFix-AI (R4), sans ArcGIS.
 
 - sélection : les tour_size meilleurs scores parmi les statuts tour_statuts
-  (NOUVEAU par défaut : EN_COURS est déjà attribué à un agent) ;
+  (NOUVEAU par défaut : EN_COURS est déjà attribué à un agent) ; égalité de score :
+  gravité décroissante, puis signalement le plus ancien ;
 - ordre de passage : plus proche voisin depuis le dépôt, puis amélioration 2-opt,
   boucle fermée dépôt -> arrêts -> dépôt ; distances à vol d'oiseau (haversine),
   pas de réseau routier ;
@@ -17,6 +18,7 @@ import pandas as pd
 from src.config import COLUMNS, CONFIG, FIELDS
 from src.data.preprocessing import json_value
 from src.gis.spatial_analysis import haversine_m, write_geojson
+from src.prioritization.scoring import sort_by_priority
 
 STOPS_FILE = "tournee_arrets.geojson"
 ROUTE_FILE = "tournee_itineraire.geojson"
@@ -28,15 +30,17 @@ STOP_PROPERTIES = ["categorie", "categorie_ia", "statut", "quartier", "gravite",
 def select_tour(df, statuts=None, size=None):
     """
     Signalements de la tournée : statut dans `statuts`, score connu et localisés,
-    triés par score décroissant (égalité : plus petit objectid), limités à `size`.
+    triés par priorité (score décroissant ; égalité : gravité décroissante, puis signalement
+    le plus ancien, puis plus petit objectid : sort_by_priority), limités à `size`.
     """
     statuts = CONFIG["tour_statuts"] if statuts is None else statuts
     size = CONFIG["tour_size"] if size is None else size
-    score, oid = FIELDS["score_priorite"], COLUMNS["objectid"]
+    score = FIELDS["score_priorite"]
 
     mask = (df[FIELDS["statut"]].isin(statuts) & df[score].notna()
             & df[COLUMNS["lat"]].notna() & df[COLUMNS["lon"]].notna())
-    return df[mask].sort_values([score, oid], ascending=[False, True]).head(size)
+    # Gravité vide (en attente de l'IA) : même valeur que dans le score
+    return sort_by_priority(df[mask], empty_gravity=CONFIG["gravite_fallback"]).head(size)
 
 
 def _loop_length(order, dist):

@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.config import COLUMNS, CONFIG, FIELDS
+from src.config import COLUMNS, CONFIG, CREATION_DATE, FIELDS
 from src.gis import arcgis_client as client
 from src.gis.spatial_analysis import fill_spatial
 
@@ -302,6 +302,34 @@ def test_fetch_reports_types_and_coordinates():
     assert str(df[FIELDS["date_signalement"]].dtype).endswith("UTC]")
     assert df.loc[0, FIELDS["date_signalement"]] == pd.Timestamp("2026-11-20 10:00", tz="UTC")
     assert str(df[FIELDS["gravite"]].dtype) == "Int64"
+
+
+def test_fetch_reports_reads_creation_date_as_utc():
+    created_ms = int(datetime(2026, 12, 8, 13, 31, tzinfo=UTC).timestamp() * 1000)
+    fields = LAYER_FIELDS + [(CREATION_DATE, "esriFieldTypeDate")]
+    layer = FakeLayer([FakeFeature({"OBJECTID": 1002, FIELDS["date_signalement"]: None, CREATION_DATE: created_ms},
+                                   {"x": 10.19, "y": 36.86})], fields=fields)
+    df = client.fetch_reports(layer)
+    assert str(df[CREATION_DATE].dtype).endswith("UTC]")
+    assert df.loc[0, CREATION_DATE] == pd.Timestamp("2026-12-08 13:31", tz="UTC")
+    assert pd.isna(df.loc[0, FIELDS["date_signalement"]])
+
+
+def test_update_reports_refuses_creation_date(tmp_path):
+    with pytest.raises(PermissionError):
+        client.update_reports(FakeLayer(make_features(1)), [{COLUMNS["objectid"]: 1, CREATION_DATE: 0}],
+                              backup_dir=tmp_path)
+
+
+def test_credentials_warn_when_env_url_is_not_the_team_org(monkeypatch, caplog):
+    from src import config
+    monkeypatch.setenv("ARCGIS_URL", "https://www.arcgis.com")
+    monkeypatch.setenv("ARCGIS_USERNAME", "ines")
+    monkeypatch.setenv("ARCGIS_PASSWORD", "x")
+    with caplog.at_level(logging.WARNING):
+        url, _, _ = config.get_arcgis_credentials()
+    assert url == "https://www.arcgis.com"                  # .env respecté...
+    assert "corriger la ligne ARCGIS_URL" in caplog.text    # ...mais signalé
 
 
 def test_esri_polygon_with_hole():

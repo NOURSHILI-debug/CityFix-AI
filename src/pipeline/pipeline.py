@@ -29,7 +29,14 @@ import pandas as pd
 
 from src.ai.classification import load_classify, pick_best_detection
 from src.config import COLUMNS, CONFIG, FIELDS, ROOT_DIR, display_path, get_item_id
-from src.data.preprocessing import is_missing, load_reports_local, open_mask, same_value, to_utc_timestamp
+from src.data.preprocessing import (
+    is_missing,
+    load_reports_local,
+    open_mask,
+    report_dates,
+    same_value,
+    to_utc_timestamp,
+)
 from src.gis.arcgis_client import (
     WritePermissionError,
     connect,
@@ -50,7 +57,7 @@ from src.gis.spatial_analysis import (
     spatial_empty_mask,
 )
 from src.gis.tour import build_tour, export_tour
-from src.prioritization.scoring import score_dataframe
+from src.prioritization.scoring import score_dataframe, sort_by_priority
 
 logger = logging.getLogger(__name__)
 
@@ -457,9 +464,12 @@ def _summary_text(df, info, ai, updates, write):
         lines.append("     tranches : " + " | ".join(
             f"{int(b.left) if b.left > 0 else 0}-{int(b.right)} : {n}" for b, n in bins.items()))
 
-        top = df.loc[is_open].sort_values(score_col, ascending=False).head(10)
-        columns = [COLUMNS["objectid"], FIELDS["categorie"], FIELDS["quartier"], score_col, hotspot_col]
-        lines.append("Top 10 des priorités (tous les ouverts) :")
+        # Égalité de score : gravité décroissante, puis signalement le plus ancien
+        top = sort_by_priority(df.loc[is_open], empty_gravity=CONFIG["gravite_fallback"]).head(10)
+        top = top.assign(date_ref=report_dates(top)[0].dt.strftime("%Y-%m-%d"))
+        columns = [COLUMNS["objectid"], FIELDS["categorie"], FIELDS["quartier"], FIELDS["gravite"],
+                   "date_ref", score_col, hotspot_col]
+        lines.append("Top 10 des priorités (tous les ouverts ; égalité : gravité, puis le plus ancien) :")
         lines.append(top[[c for c in columns if c in top.columns]].to_string(index=False))
 
     # Tournée d'intervention

@@ -13,9 +13,9 @@ import logging
 import numpy as np
 import pandas as pd
 
-from src.config import FIELDS
+from src.config import COLUMNS, CREATION_DATE, FIELDS
 from src.data.preprocessing import is_missing as _is_missing
-from src.data.preprocessing import open_mask, to_utc_timestamp
+from src.data.preprocessing import open_mask, report_dates, to_utc_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +102,13 @@ def priority_score(gravite, dist_ecole_m, dist_hopital_m, hotspot, date_signalem
     return round(min(max(score, 0.0), 100.0), 1)
 
 
+def effective_gravity(df, empty_gravity=None):
+    """Gravité utilisée pour le score : gravite, ou empty_gravity là où elle est vide (jamais écrite)."""
+    col = FIELDS["gravite"]
+    values = pd.to_numeric(df[col], errors="coerce") if col in df.columns else pd.Series(np.nan, index=df.index)
+    return values if empty_gravity is None else values.fillna(empty_gravity)
+
+
 def score_dataframe(df, now=None, empty_gravity=None):
     """
     Ajoute la colonne score_priorite au DataFrame (copie), avec la gravité du champ gravite.
@@ -111,15 +118,9 @@ def score_dataframe(df, now=None, empty_gravity=None):
     empty_gravity : gravité utilisée DANS LE CALCUL quand gravite est vide (le pipeline passe
     gravite_fallback pour les gravités en attente de l'IA) ; la colonne gravite n'est jamais
     modifiée. None : une gravité vide est traitée comme 1, avec un avertissement.
+    Âge A : date_signalement, ou CreationDate si elle est vide (journalisé) ; date_signalement
+    n'est jamais modifiée.
     """
-    grav_col = FIELDS["gravite"]
-
-    def gravity(row):
-        value = row.get(grav_col)
-        if empty_gravity is not None and _is_missing(value):
-            return empty_gravity
-        return value
-
     # Même instant de référence pour toutes les lignes
     now = pd.Timestamp.now(tz="UTC") if now is None else to_utc_timestamp(now)
 
@@ -130,16 +131,53 @@ def score_dataframe(df, now=None, empty_gravity=None):
     df[col] = pd.to_numeric(df[col], errors="coerce").astype(float)
 
     mask = open_mask(df)
-    if mask.any():
-        df.loc[mask, col] = df.loc[mask].apply(
-            lambda row: priority_score(
-                gravity(row),
-                row.get(FIELDS["dist_ecole_m"]),
-                row.get(FIELDS["dist_hopital_m"]),
-                row.get(FIELDS["hotspot"]),  # absent -> H = 0 (v0 de la charte)
-                row.get(FIELDS["date_signalement"]),
-                now,
-            ),
-            axis=1,
+    if not mask.any():
+        return df
+
+    gravity = effective_gravity(df, empty_gravity)
+    gravity = gravity.astype(object).where(gravity.notna(), None)    # vide -> None (traité comme 1)
+    dates, fallback = report_dates(df)
+    _log_creation_date_fallback(df, fallback & mask)
+
+    df.loc[mask, col] = [
+        priority_score(
+            gravity[index],
+            df.at[index, FIELDS["dist_ecole_m"]] if FIELDS["dist_ecole_m"] in df.columns else None,
+            df.at[index, FIELDS["dist_hopital_m"]] if FIELDS["dist_hopital_m"] in df.columns else None,
+            df.at[index, FIELDS["hotspot"]] if FIELDS["hotspot"] in df.columns else None,  # absent -> H = 0
+            dates[index],
+            now,
         )
+        for index in df.index[mask]
+    ]
     return df
+
+
+def _log_creation_date_fallback(df, used):
+    """Journalise les signalements dont l'âge vient de CreationDate (date_signalement vide)."""
+    if not used.any():
+        return
+    oid = COLUMNS["objectid"]
+    ids = df.loc[used, oid].tolist() if oid in df.columns else df.index[used].tolist()
+    logger.info("Âge : date_signalement vide pour %d signalement(s) ouvert(s), %s utilisée "
+                "(jamais écrite dans date_signalement) : objectid %s",
+                len(ids), CREATION_DATE, ", ".join(str(i) for i in ids[:20]) + (" ..." if len(ids) > 20 else ""))
+
+
+def sort_by_priority(df, empty_gravity=None):
+    """
+    Signalements triés par priorité (copie) : score décroissant ; égalité -> gravité décroissante
+    (même gravité que le score), puis signalement le plus ancien (date_signalement, sinon
+    CreationDate), puis plus petit objectid. Valeurs vides en dernier.
+    Utilisé pour le top 10 du résumé et la sélection de la tournée.
+    """
+    dates, _ = report_dates(df)
+    keys = pd.DataFrame({
+        "_score": pd.to_numeric(df[FIELDS["score_priorite"]], errors="coerce"),
+        "_gravite": effective_gravity(df, empty_gravity),
+        "_date": dates,
+        "_oid": df[COLUMNS["objectid"]] if COLUMNS["objectid"] in df.columns else pd.Series(df.index, index=df.index),
+    }, index=df.index)
+    order = keys.sort_values(["_score", "_gravite", "_date", "_oid"],
+                             ascending=[False, False, True, True], na_position="last", kind="mergesort").index
+    return df.loc[order]

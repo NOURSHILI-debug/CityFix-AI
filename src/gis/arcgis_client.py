@@ -22,6 +22,7 @@ from shapely.geometry import Polygon
 from src.config import (
     COLUMNS,
     CONFIG,
+    CREATION_DATE,
     FIELDS,
     ROOT_DIR,
     get_arcgis_credentials,
@@ -35,8 +36,8 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 100                          # nombre de mises à jour par appel edit_features
 BACKUP_DIR = ROOT_DIR / "data" / "backups"
 
-# Champs que R4 ne doit jamais modifier (noms réels)
-PROTECTED_FIELDS = {FIELDS[name] for name in CONFIG["protected_fields"]}
+# Champs que R4 ne doit jamais modifier (noms réels), plus CreationDate (editor tracking)
+PROTECTED_FIELDS = {FIELDS[name] for name in CONFIG["protected_fields"]} | {CREATION_DATE}
 # Champs demandés à R1 mais peut-être pas encore créés (noms réels)
 OPTIONAL_FIELDS = {FIELDS[name] for name in CONFIG["optional_fields"]}
 # Champs remplis seulement s'ils sont vides, jamais écrasés (noms réels) : gravite

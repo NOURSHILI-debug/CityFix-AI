@@ -6,12 +6,15 @@ Utilisation :
     FIELDS["statut"]  # -> nom réel du champ dans la couche
 """
 
+import logging
 import os
 from getpass import getpass
 from pathlib import Path
 
 import yaml
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 
 # Racine du dépôt (src/config.py -> dossier parent de src/)
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -45,6 +48,11 @@ def load_config(path=CONFIG_PATH):
     if not isinstance(config["spatial_fill"], bool):
         raise ValueError(f"spatial_fill doit valoir true ou false : {config['spatial_fill']!r}")
 
+    # Fenêtre des hotspots : nombre de jours positif, ou null (aucune fenêtre)
+    window = config["hotspot"]["window_days"]
+    if window is not None and (isinstance(window, bool) or not isinstance(window, int) or window < 1):
+        raise ValueError(f"hotspot.window_days doit être un entier positif ou null : {window!r}")
+
     # tour_statuts : uniquement des valeurs de statut connues
     known_status = set(config["status"].values())
     bad_status = [s for s in config["tour_statuts"] if s not in known_status]
@@ -74,6 +82,8 @@ def reference_name_candidates(key):
 CONFIG = load_config()
 FIELDS = CONFIG["fields"]      # nom logique -> nom réel dans la couche
 COLUMNS = CONFIG["columns"]    # colonnes techniques : objectid, lat, lon
+# Date de création ArcGIS (editor tracking, lecture seule) : secours de date_signalement pour l'âge
+CREATION_DATE = CONFIG["editor_tracking"]["creation_date"]
 
 # Variables d'environnement depuis .env (les variables déjà définies sont gardées)
 load_dotenv(ENV_PATH)
@@ -109,6 +119,9 @@ def get_arcgis_credentials(ask_password=False):
     Ne jamais afficher ni journaliser le mot de passe.
     """
     url = (os.getenv("ARCGIS_URL") or "").strip() or CONFIG["arcgis"]["url"]
+    if url.rstrip("/").lower() != CONFIG["arcgis"]["url"].rstrip("/").lower():
+        logger.warning("ARCGIS_URL du .env (%s) différent de l'organisation de l'équipe (%s) : "
+                       "corriger la ligne ARCGIS_URL du fichier .env.", url, CONFIG["arcgis"]["url"])
 
     username = (os.getenv("ARCGIS_USERNAME") or "").strip()
     if not username:
