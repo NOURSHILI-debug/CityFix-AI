@@ -9,7 +9,8 @@ Affiche :
 - les champs réels et leur type, comparés à config/fields.yaml ;
 - le nombre de signalements (total, [SIM], réels, par statut) ;
 - les quartiers / distances vides ;
-- les couches de référence limites_zone, quartiers, ecoles, hopitaux (ID d'item, nombre d'entités) ;
+- les couches de référence limites_zone, quartiers, ecoles, hopitaux (ID d'item, nombre
+  d'entités, champs, champ de nom retenu) ;
 - le nombre de signalements avec photo.
 
 Usage (depuis la racine du dépôt) : python scripts/check_arcgis.py
@@ -23,13 +24,16 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT_DIR))
 
-from src.config import CONFIG, FIELDS  # noqa: E402
+from src.config import CONFIG, FIELDS, reference_name_candidates  # noqa: E402
 from src.gis.arcgis_client import (  # noqa: E402  (fonctions de lecture uniquement)
     connect,
     count_features,
     count_reports_with_photos,
-    find_item_by_title,
+    find_name_field,
+    first_layer,
     get_layer,
+    get_reference_item,
+    layer_field_names,
 )
 
 # Types ArcGIS attendus pour les champs typés de fields.yaml
@@ -122,23 +126,41 @@ def check_empty_spatial(layer):
 
 
 def check_references(gis):
-    """Couches de référence de fields.yaml, trouvées par titre. Retourne le nombre d'erreurs."""
+    """
+    Couches de référence de fields.yaml (par item_id, sinon par titre) : ID, nombre
+    d'entités, géométrie, champs, et champ de nom retenu. Retourne le nombre de problèmes.
+    """
     title("Couches de référence")
-    errors = 0
-    name_field = CONFIG["reference_name_field"]
-    for key, layer_title in CONFIG["reference_layers"].items():
+    problems = 0
+    for key, ref in CONFIG["reference_layers"].items():
         try:
-            item = find_item_by_title(gis, layer_title)
-            layer = item.layers[0]
-            fields = [field["name"].lower() for field in layer.properties.fields]
-            has_name = "oui" if name_field.lower() in fields else "NON"
+            item = get_reference_item(gis, key)
+            layer = first_layer(item)
             print(f"  {key:<13} {item.id:<32}  {count_features(layer):>4} entités  "
-                  f"{layer.properties.geometryType.replace('esriGeometry', ''):<8} "
-                  f"champ « {name_field} » : {has_name}")
+                  f"{layer.properties.geometryType.replace('esriGeometry', '')}")
+
+            if item.id != ref.get("item_id"):
+                problems += 1
+                print(f"  {'':<13} ATTENTION : trouvée par titre, item_id de fields.yaml "
+                      f"({ref.get('item_id') or 'vide'}) à remplacer par {item.id}")
+
+            # Champs de la couche, pour choisir le champ de nom
+            print(f"  {'':<13} champs : {', '.join(layer_field_names(layer))}")
+            candidates = reference_name_candidates(key)
+            name_field = find_name_field(layer, candidates)
+            if name_field is None:
+                problems += 1
+                print(f"  {'':<13} champ de nom : AUCUN parmi {' / '.join(candidates)} "
+                      f"-> corriger reference_layers.{key}.name_field")
+            elif len(candidates) > 1:
+                print(f"  {'':<13} champ de nom : {name_field}  (premier trouvé parmi "
+                      f"{' / '.join(candidates)} ; le fixer dans fields.yaml)")
+            else:
+                print(f"  {'':<13} champ de nom : {name_field}")
         except Exception as error:
-            errors += 1
+            problems += 1
             print(f"  {key:<13} ERREUR : {error}")
-    return errors
+    return problems
 
 
 def main():

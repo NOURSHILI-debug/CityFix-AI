@@ -1,4 +1,5 @@
 arcgis
+six            # requis par arcgis (Item.layers) mais pas toujours installé avec lui
 ultralytics
 opencv-python-headless
 pillow

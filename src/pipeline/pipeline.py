@@ -172,10 +172,9 @@ def _load_references(offline, gis):
         return (SAMPLE_DIR / "fake_quartiers.geojson",
                 pd.read_csv(SAMPLE_DIR / "fake_ecoles.csv"),
                 pd.read_csv(SAMPLE_DIR / "fake_hopitaux.csv"))
-    titles = CONFIG["reference_layers"]
-    return (fetch_reference(gis, titles["quartiers"]),
-            fetch_reference(gis, titles["ecoles"]),
-            fetch_reference(gis, titles["hopitaux"]))
+    return (fetch_reference(gis, "quartiers"),
+            fetch_reference(gis, "ecoles"),
+            fetch_reference(gis, "hopitaux"))
 
 
 def run_spatial_step(df, spatial_fill, offline, gis):

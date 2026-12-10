@@ -20,7 +20,7 @@ from src.gis.spatial_analysis import (
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 STATUS = CONFIG["status"]
-NAME = CONFIG["reference_name_field"]
+NAME = CONFIG["reference_name_column"]
 LAT, LON, CLUSTER = COLUMNS["lat"], COLUMNS["lon"], COLUMNS["cluster_id"]
 
 CENTER = (36.8625, 10.1956)

@@ -22,8 +22,12 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 ## ArcGIS layers
 - **One central editable hosted layer** `signalements_cityfix`, item ID `c152c15341d844808844a03305f969c2`, with photo attachments.
 - `signalements_public` is a **read-only view: never write to it**.
-- Reference layers in the `CityFix` folder, found **by title**: `limites_zone`, `quartiers` (15 polygons),
-  `ecoles`, `hopitaux` (points, with a 3 km margin around the zone).
+- Reference layers in the `CityFix` folder: `limites_zone`, `quartiers` (15 polygons),
+  `ecoles`, `hopitaux` (points, with a 3 km margin around the zone). Found by `item_id`
+  (`reference_layers` in fields.yaml), exact title as fallback.
+- Each reference layer has a `name_field` (string, or list of candidates: first existing one wins, exact case
+  first). `quartiers` has **no `nom` field**: candidates `name, nom, NAME, Nom, name_fr, quartier` until the real
+  one is confirmed with `check_arcgis.py`. In DataFrames the name is always the `reference_name_column` (`nom`).
 
 ## Fields of `signalements_cityfix`
 | Field | Type | Owner / notes |
@@ -52,7 +56,7 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 
 ## Config: never hard-code field names
 - `config/fields.yaml` is the single source of field names (logical → real; identical today), status values,
-  SIM filter, item ID, reference layer titles, CRS, hotspot params, `gravity_source`, depot.
+  SIM filter, item ID, reference layers (item ID, title, name field), CRS, hotspot params, `gravity_source`, depot.
 - Load it via `src/config.py`: `from src.config import CONFIG, FIELDS, COLUMNS, get_arcgis_credentials`.
   Use `FIELDS["statut"]`, never the literal `"statut"`.
 - Credentials: `.env` (template `.env.example`: `ARCGIS_URL`, `ARCGIS_USERNAME`). If `ARCGIS_PASSWORD` is unset,
@@ -95,14 +99,17 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   `fill_spatial` (fills only EMPTY quartier/distances, R1's method: UTM 32N, 0.1 m, nearest quartier if outside).
 - Order: `detect_hotspots` → `score_dataframe` (the score reads the hotspot column).
 - `src/gis/arcgis_client.py` (ArcGIS API for Python): `connect()`, `get_layer(gis, item_id=None)`,
-  `find_item_by_title` / `find_layer_by_title` (exact title, only the user's and their groups' items; error if 0 or >1),
-  `layer_field_names`, `count_features`, `fetch_reports` (out_sr 4326, UTC dates), `fetch_reference`
+  `first_layer(item)` (`item.layers` swallows load errors and returns `[]`, e.g. missing `six`: it re-runs
+  `item._populate_layers()` and raises the real exception), `find_item_by_title` / `find_layer_by_title` (exact
+  title, only the user's and their groups' items; error if 0 or >1), `get_reference_item` / `get_reference_layer`
+  (by key of `reference_layers`: item_id, then title), `find_name_field`,
+  `layer_field_names`, `count_features`, `fetch_reports` (out_sr 4326, UTC dates), `fetch_reference(gis, key)`
   (points → lat/lon; quartiers → shapely `geometry` column, usable directly by `fill_spatial`), `download_photo`,
   `count_reports_with_photos`, `backup_layer`, `update_reports`.
 - `update_reports` refuses `protected_fields` (config) and views (`signalements_public`), drops fields missing from
   the layer with a warning, always backs up to `data/backups/` first, sends batches of 100 with `rollback_on_failure=False`.
 - `scripts/check_arcgis.py`: READ-ONLY check of the live layer (fields vs config, counts, empty spatial fields,
-  reference layers, photos). Never add writes to it.
+  reference layers with their fields and chosen name field, photos). Never add writes to it.
 - `tests/test_arcgis_client.py` uses fake layer objects: no network needed.
 - `src/pipeline/pipeline.py` `run(...)` + CLI `scripts/run_pipeline.py` (flags: `--dry-run`, `--offline PATH`,
   `--limit N` = max photos sent to the AI, `--only-sim`/`--only-real`, `--gravity-source`, `--no-spatial-fill`):

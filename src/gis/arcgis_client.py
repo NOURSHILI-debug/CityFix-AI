@@ -18,7 +18,14 @@ import pandas as pd
 from arcgis.gis import GIS
 from shapely.geometry import Polygon
 
-from src.config import COLUMNS, CONFIG, FIELDS, ROOT_DIR, get_arcgis_credentials
+from src.config import (
+    COLUMNS,
+    CONFIG,
+    FIELDS,
+    ROOT_DIR,
+    get_arcgis_credentials,
+    reference_name_candidates,
+)
 from src.data.preprocessing import convert_types, is_missing, to_utc_series, to_utc_timestamp
 
 logger = logging.getLogger(__name__)
@@ -58,29 +65,56 @@ def connect():
     return gis
 
 
-def _first_layer(item):
-    """Première FeatureLayer d'un item, avec une erreur claire s'il n'y en a pas."""
+def first_layer(item):
+    """
+    Première FeatureLayer d'un item, avec une erreur claire s'il n'y en a pas.
+
+    item.layers attrape TOUTE erreur de chargement et renvoie une liste vide
+    (ex. module « six » manquant affiché comme « aucune couche »). Dans ce cas on
+    relance item._populate_layers() pour récupérer et remonter l'exception réelle.
+    """
     layers = getattr(item, "layers", None) or []
-    if not layers:
-        raise LookupError(
-            f"L'item « {item.title} » ({item.id}, type {item.type}) ne contient aucune couche d'entités."
-        )
-    return layers[0]
+    if layers:
+        return layers[0]
+
+    label = f"« {item.title} » ({item.id}, type {item.type})"
+    populate = getattr(item, "_populate_layers", None)
+    if callable(populate):
+        try:
+            populate()
+        except Exception as error:
+            hint = ""
+            if isinstance(error, ImportError):
+                hint = " Module Python manquant : lancer « pip install -r requirements.txt »."
+            raise LookupError(
+                f"Chargement des couches de l'item {label} impossible : "
+                f"{type(error).__name__}: {error}.{hint}"
+            ) from error
+        # Le second essai a pu réussir (erreur passagère)
+        layers = getattr(item, "layers", None) or []
+        if layers:
+            return layers[0]
+
+    raise LookupError(f"L'item {label} ne contient aucune couche d'entités.")
 
 
-def get_layer(gis, item_id=None):
-    """Première FeatureLayer de l'item (par défaut : signalements_cityfix, ID de fields.yaml)."""
-    item_id = item_id or CONFIG["arcgis"]["item_id"]
+def _get_item(gis, item_id):
+    """Item ArcGIS par ID, avec une erreur claire s'il est introuvable ou inaccessible."""
     try:
         item = gis.content.get(item_id)
     except Exception as error:
-        raise LookupError(f"Item {item_id} illisible : {error}") from None
+        raise LookupError(f"Item {item_id} illisible : {type(error).__name__}: {error}") from error
     if item is None:
         raise LookupError(
             f"Item introuvable ou inaccessible : {item_id}. "
             "Vérifier l'ID dans config/fields.yaml et le partage de l'item."
         )
-    return _first_layer(item)
+    return item
+
+
+def get_layer(gis, item_id=None):
+    """Première FeatureLayer de l'item (par défaut : signalements_cityfix, ID de fields.yaml)."""
+    return first_layer(_get_item(gis, item_id or CONFIG["arcgis"]["item_id"]))
 
 
 def find_item_by_title(gis, title):
@@ -117,7 +151,28 @@ def find_item_by_title(gis, title):
 
 def find_layer_by_title(gis, title):
     """Première FeatureLayer de l'item intitulé `title` (voir find_item_by_title)."""
-    return _first_layer(find_item_by_title(gis, title))
+    return first_layer(find_item_by_title(gis, title))
+
+
+def get_reference_item(gis, key):
+    """
+    Item de la couche de référence `key` (clé de reference_layers dans fields.yaml) :
+    par item_id d'abord ; par titre exact si l'ID est absent, introuvable ou inaccessible.
+    """
+    ref = CONFIG["reference_layers"][key]
+    item_id = ref.get("item_id")
+    if item_id:
+        try:
+            return _get_item(gis, item_id)
+        except LookupError as error:
+            logger.warning("Couche de référence %s : %s -> recherche par titre « %s ».",
+                           key, error, ref["title"])
+    return find_item_by_title(gis, ref["title"])
+
+
+def get_reference_layer(gis, key):
+    """Première FeatureLayer de la couche de référence `key` (voir get_reference_item)."""
+    return first_layer(get_reference_item(gis, key))
 
 
 def layer_field_names(layer):
@@ -175,6 +230,22 @@ def _find_field(layer, name):
     return None
 
 
+def find_name_field(layer, candidates):
+    """
+    Premier candidat qui existe dans la couche : casse exacte d'abord (dans l'ordre),
+    puis sans tenir compte de la casse. Retourne le nom réel du champ, ou None.
+    """
+    names = layer_field_names(layer)
+    for candidate in candidates:
+        if candidate in names:
+            return candidate
+    for candidate in candidates:
+        real_name = _find_field(layer, candidate)
+        if real_name:
+            return real_name
+    return None
+
+
 def _esri_polygon_to_shapely(geometry):
     """Polygone JSON Esri (rings) -> polygone shapely (trous et multi-parties gérés)."""
     polygon = Polygon()
@@ -185,24 +256,29 @@ def _esri_polygon_to_shapely(geometry):
     return polygon
 
 
-def fetch_reference(gis, title):
+def fetch_reference(gis, key):
     """
-    Couche de référence trouvée par titre, dans un DataFrame (WGS84) :
+    Couche de référence `key` (clé de reference_layers : quartiers, ecoles...) dans un
+    DataFrame (WGS84), le nom étant toujours dans la colonne reference_name_column :
     - points (ecoles, hopitaux) : objectid, nom, lat, lon ;
     - polygones (quartiers) : objectid, nom, geometry (polygone shapely).
     Le DataFrame des quartiers peut être passé tel quel à fill_spatial.
     """
-    layer = find_layer_by_title(gis, title)
-    name_col = CONFIG["reference_name_field"]
-    name_field = _find_field(layer, name_col)
+    layer = get_reference_layer(gis, key)
+    name_col = CONFIG["reference_name_column"]
+    candidates = reference_name_candidates(key)
+    name_field = find_name_field(layer, candidates)
     geometry_type = layer.properties.geometryType
 
     if name_field is None:
-        message = (f"Champ « {name_col} » absent de la couche {title} "
-                   f"(champs : {', '.join(layer_field_names(layer))}). Corriger reference_name_field.")
+        message = (f"Aucun champ de nom ({' / '.join(candidates)}) dans la couche {key} "
+                   f"(champs : {', '.join(layer_field_names(layer))}). "
+                   f"Corriger reference_layers.{key}.name_field dans config/fields.yaml.")
         if geometry_type == "esriGeometryPolygon":
             raise LookupError(message)  # le nom est indispensable pour les quartiers
         logger.warning(message)
+    else:
+        logger.info("Couche de référence %s : champ de nom « %s »", key, name_field)
 
     feature_set = layer.query(where="1=1", out_fields="*", out_sr=4326, return_geometry=True)
     oid_field = layer.properties.objectIdField

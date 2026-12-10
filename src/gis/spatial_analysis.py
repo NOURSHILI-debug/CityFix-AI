@@ -165,7 +165,7 @@ def _load_quartiers(quartiers):
     - d'un chemin vers un GeoJSON, ou d'un GeoJSON déjà chargé (dict) ;
     - d'un GeoDataFrame (geopandas), ramené en WGS84.
     """
-    name_field = CONFIG["reference_name_field"]
+    name_field = CONFIG["reference_name_column"]
 
     if isinstance(quartiers, (str, Path)):
         with open(quartiers, encoding="utf-8") as f:
