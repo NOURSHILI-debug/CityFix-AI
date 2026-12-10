@@ -6,6 +6,8 @@ Crée (ou met à jour si elle existe déjà) UNE Web Map appartenant à l'utilis
 - limites de la zone, quartiers (avec étiquettes), écoles, hôpitaux ;
 - signalements ouverts : COULEUR selon score_priorite, TAILLE selon gravite ;
 - signalements résolus : gris, masqués par défaut ;
+- hot spots (cercles rouges) et tournée d'intervention (carrés numérotés), seulement si les
+  champs hotspot / ordre_tournee existent dans la couche ;
 - fenêtres contextuelles en français.
 
 Règles :
@@ -34,13 +36,17 @@ TAGS = ["CityFix AI", "TER IDS", "R5", "signalements", "Ariana"]
 NOM_GROUPE = "CityFix AI"
 SORTIE_JSON = ROOT_DIR / "data" / "processed" / "R5" / "webmap.json"
 
-# Seuils du score (0-100) : vert -> jaune -> orange -> rouge
+# Seuils du score (0-100) : vert -> jaune -> orange -> rouge.
+# Calés sur les scores réels écrits par le pipeline le 10/12/2026 (de 25 à 80, médiane 53) :
+# environ 10 % des signalements ouverts sont rouges.
 STOPS_SCORE = [
-    (20, [56, 168, 0, 230]),
+    (30, [56, 168, 0, 230]),
     (50, [255, 211, 0, 230]),
-    (70, [255, 128, 0, 230]),
-    (85, [215, 25, 28, 240]),
+    (65, [255, 128, 0, 230]),
+    (75, [215, 25, 28, 240]),
 ]
+# Couleur de la tournée d'intervention (numéros d'arrêt)
+COULEUR_TOURNEE = [33, 33, 33, 255]
 # Taille selon la gravité 1 / 3 (citoyen, ou estimée par l'IA quand elle était vide)
 TAILLE_GRAVITE = {1: 7, 3: 17}
 
@@ -231,12 +237,42 @@ def construire_webmap(sources, centre_lonlat, echelle=40000, champs=None, etendu
         popup=popup_signalements("Signalement résolu", champs_signalements),
         filtre=f"{statut} = '{resolu}'", visible=False, opacite=0.8,
     ))
+    # Hotspots et tournée (R4) : seulement si les champs existent dans la couche (champs DEMANDÉS à R1).
+    # Tant qu'ils manquent, la carte reste identique.
+    ouvert = f"({statut} <> '{resolu}' OR {statut} IS NULL)"
+    if champs_signalements and FIELDS["hotspot"] in champs_signalements:
+        couches.append(couche_operationnelle(
+            "r5_hotspots", "Hot spots (zones à forte concentration)", url, item_id,
+            renderer={"type": "simple", "label": "Signalement dans un hot spot", "symbol": {
+                "type": "esriSMS", "style": "esriSMSCircle", "color": [215, 25, 28, 40], "size": 24,
+                "outline": {"type": "esriSLS", "style": "esriSLSSolid", "color": [215, 25, 28, 200], "width": 1.5}}},
+            popup=popup_signalements("Signalement en hot spot", champs_signalements),
+            filtre=f"{FIELDS['hotspot']} = 1 AND {ouvert}",
+        ))
     couches.append(couche_operationnelle(
         "r5_ouverts", "Signalements ouverts (couleur = score, taille = gravité)", url, item_id,
         renderer=renderer_signalements(),
         popup=popup_signalements("Signalement", champs_signalements),
         filtre=f"{statut} <> '{resolu}' OR {statut} IS NULL",
     ))
+    # Tournée au-dessus de tout : les numéros d'arrêt restent lisibles
+    if champs_signalements and FIELDS["ordre_tournee"] in champs_signalements:
+        ordre = FIELDS["ordre_tournee"]
+        symbole = symbole_point(COULEUR_TOURNEE, 20, contour=(255, 255, 255, 255))
+        symbole["style"] = "esriSMSSquare"
+        couches.append(couche_operationnelle(
+            "r5_tournee", "Tournée d'intervention (ordre de passage)", url, item_id,
+            renderer={"type": "simple", "label": "Arrêt de la tournée", "symbol": symbole},
+            popup=popup_signalements("Arrêt de la tournée", champs_signalements),
+            filtre=f"{ordre} IS NOT NULL AND {ordre} > 0",
+            labels=[{
+                "labelExpressionInfo": {"expression": f"Text($feature.{ordre})"},
+                "labelPlacement": "esriServerPointLabelPlacementCenterCenter",
+                "symbol": {"type": "esriTS", "color": [255, 255, 255, 255],
+                           "font": {"family": "Arial", "size": 10, "weight": "bold"}},
+                "minScale": 0, "maxScale": 0,
+            }],
+        ))
 
     # Vue initiale : une ÉTENDUE (comme Map Viewer), pas un point + échelle.
     # Avec un point, le widget carte de Dashboards zoome à l'infini et la carte reste vide.

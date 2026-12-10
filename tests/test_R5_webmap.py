@@ -65,6 +65,33 @@ def test_champs_absents_ignores_et_etiquette_quartier():
     assert expression == "$feature.quartier"
 
 
+def test_couleurs_couvrent_les_scores_reels():
+    # Scores réels écrits par le pipeline : de 25 à 80 ; le rouge doit être atteint
+    valeurs = [v for v, _ in build_webmap.STOPS_SCORE]
+    assert valeurs[0] <= 30 and valeurs[-1] <= 80
+
+
+def test_hotspots_et_tournee_seulement_si_les_champs_existent():
+    base = [FIELDS["categorie"], FIELDS["statut"], FIELDS["score_priorite"], FIELDS["gravite"]]
+    sans = build_webmap.construire_webmap(SOURCES, (10.19, 36.87), champs={"signalements": base})
+    ids_sans = [c["id"] for c in sans["operationalLayers"]]
+    assert "r5_hotspots" not in ids_sans and "r5_tournee" not in ids_sans
+
+    avec = build_webmap.construire_webmap(
+        SOURCES, (10.19, 36.87), champs={"signalements": base + [FIELDS["hotspot"], FIELDS["ordre_tournee"]]})
+    couches = {c["id"]: c for c in avec["operationalLayers"]}
+    ids = [c["id"] for c in avec["operationalLayers"]]
+    assert len(ids) == 8
+    # hot spots sous les signalements ouverts, tournée au-dessus (numéros lisibles)
+    assert ids.index("r5_hotspots") < ids.index("r5_ouverts") < ids.index("r5_tournee")
+    filtre_hotspot = couches["r5_hotspots"]["layerDefinition"]["definitionExpression"]
+    assert f"{FIELDS['hotspot']} = 1" in filtre_hotspot and CONFIG["status"]["resolved"] in filtre_hotspot
+    tournee = couches["r5_tournee"]
+    assert FIELDS["ordre_tournee"] in tournee["layerDefinition"]["definitionExpression"]
+    etiquette = tournee["layerDefinition"]["drawingInfo"]["labelingInfo"][0]["labelExpressionInfo"]["expression"]
+    assert f"$feature.{FIELDS['ordre_tournee']}" in etiquette
+
+
 def test_web_mercator():
     x, y = build_webmap.vers_web_mercator(0, 0)
     assert x == pytest.approx(0)
