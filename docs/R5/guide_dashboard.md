@@ -8,6 +8,17 @@ Le Dashboard affiche les **4 indicateurs du plan**, filtrables, à partir de la 
 - **Catégories :** `POTHOLE`, `ROAD_CRACK`, `WASTE`. **Statuts :** `NOUVEAU`, `EN_COURS`, `RESOLU`.
 - **Signalement ouvert** = `statut` différent de `RESOLU`.
 
+> **Création automatique (recommandée).** Le Dashboard est généré par script, à partir de la Web Map R5 :
+>
+> ```
+> .venv\Scripts\python.exe scripts/R5/build_webmap.py       # d'abord la carte
+> .venv\Scripts\python.exe scripts/R5/build_dashboard.py    # puis le tableau de bord (--dry-run pour tester)
+> ```
+>
+> Le script met à jour le Dashboard existant au lieu d'en créer un second, et le partage au groupe « CityFix AI ».
+> La procédure manuelle ci-dessous sert à le retoucher dans l'éditeur Dashboards, ou à le refaire à la main.
+> Attention : relancer le script écrase les retouches faites à la main.
+
 ## 0. Créer le Dashboard
 
 1. Sur ArcGIS Online : lanceur d'applications (grille en haut à droite) → **Dashboards** → **Créer un tableau de bord**.
