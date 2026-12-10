@@ -37,7 +37,8 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 |---|---|---|
 | `categorie` | POTHOLE / ROAD_CRACK / WASTE | citizen |
 | `description` | Text | citizen |
-| `date_signalement`, `date_resolution` | Date, stored in UTC | |
+| `date_signalement`, `date_resolution` | Date, stored in UTC | citizen/R2; `date_signalement` may be EMPTY (Survey123), never written by R4 |
+| `CreationDate` | Date, UTC (ArcGIS editor tracking, always filled) | read-only (`editor_tracking.creation_date`); fallback date for the age. For [SIM] points it is the bulk-load date (≥ 21 Nov 2026), not the report date |
 | `categorie_ia` | same domain as `categorie` | R3/R4 |
 | `confiance_ia` | Double 0–1 | R3/R4 |
 | `gravite` | Integer 1–3 | the ONLY gravity field (no gravity question in the form). Filled by the pipeline only when empty, never overwritten |
@@ -61,7 +62,9 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 ## Config: never hard-code field names
 - `config/fields.yaml` is the single source of field names (logical → real; identical today), status values,
   SIM filter, item ID and owner, reference layers (item ID, title, name field), `protected_fields`,
-  `fill_only_fields` (`[gravite]`), `gravite_fallback` (2), CRS, hotspot params, depot.
+  `fill_only_fields` (`[gravite]`), `gravite_fallback` (2), `editor_tracking` (`CreationDate`), CRS, hotspot params, depot.
+- `get_arcgis_credentials` warns when `ARCGIS_URL` from `.env` differs from `arcgis.url` (supcom): an old `.env`
+  copied from the first template still says `https://www.arcgis.com` (it works, but fix the `.env` line).
 - Load it via `src/config.py`: `from src.config import CONFIG, FIELDS, COLUMNS, get_arcgis_credentials`.
   Use `FIELDS["statut"]`, never the literal `"statut"`.
 - Credentials: `.env` (template `.env.example`: `ARCGIS_URL=https://supcom.maps.arcgis.com`, `ARCGIS_USERNAME`,
@@ -94,8 +97,17 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   warning. Empty: the pipeline calls `score_dataframe(..., empty_gravity=gravite_fallback)`, so a gravity still
   waiting for the AI counts as 2 in the score (never written); without `empty_gravity`, empty → 1 with a warning.
 - P = 1 if min(dist_ecole_m, dist_hopital_m) ≤ 200, 0 if ≥ 1000, linear in between.
-- H = hotspot (0/1). A = min(age_days / 30, 1).
-- Hotspots: DBSCAN, `eps_m: 250`, `min_samples: 8`, `window_days: 30` (config).
+- H = hotspot (0/1). A = min(age_days / 30, 1); age from `date_signalement`, or `CreationDate` when it is empty
+  (`report_dates`, logged with the objectids; `date_signalement` is never written). Both empty → A = 0 with a warning.
+- Hotspots: DBSCAN, `eps_m: 300`, `min_samples: 8`, `window_days: 90` (config; `null` = no time window; window on
+  `report_dates`). Chosen on 10 Dec 2026 on the real layer (261 open): the only tested setting (eps 150–300,
+  min_samples 5–10) that finds exactly R1's 4 urban hotspots: Ariana centre (Ettaamir I), Ennasr / Riadh (Nasr 1 /
+  Ennasr 2), El Ghazala (OSM quartiers Nkhilet / Jaafar: the "El Ghazela" polygon holds 1 report), route de Raoued
+  (Jaafar / El Medina El Fadhla). The [SIM] dates (21 Sep → 21 Nov 2026) leave the 90-day window between
+  20 Dec 2026 and 19 Feb 2027.
+- Ties (many open reports share a score): `sort_by_priority` = score desc, then gravity desc (same effective gravity
+  as the score: empty → `gravite_fallback`), then oldest report date (`report_dates`), then smallest objectid.
+  Used by the summary top 10, the tour selection and `score_local.py`.
 - Routing depot: Ariana city hall, approx. lat 36.8625, lon 10.1956 (to confirm). Routing and public portal are droppable if late (charter).
 
 ## Rules
@@ -114,12 +126,16 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   (path relative to the repo with `/`, for messages).
 - `src/data/preprocessing.py`: `load_reports_local`, `to_utc_series`, `to_utc_timestamp` (datetime / Timestamp / epoch ms),
   `same_value(old, new)` (empty = empty, numbers to 1e-6; used to send only changed values),
+  `report_dates(df)` → (UTC dates, fallback mask): `date_signalement`, else `CreationDate`; `convert_types` also
+  converts `CreationDate` (CSV exports); `fetch_reports` converts every Esri date field, `CreationDate` included,
   `open_mask(df)` (statut <> RESOLU; an empty statut counts as open).
 - `src/prioritization/scoring.py`: pure functions `g_component`, `p_component`, `a_component`, `priority_score`,
-  `score_dataframe(df, now, empty_gravity=None)` (reads `gravite`; rescores open reports only; resolved keep their value).
+  `score_dataframe(df, now, empty_gravity=None)` (reads `gravite`; rescores open reports only; resolved keep their value),
+  `effective_gravity`, `sort_by_priority(df, empty_gravity=None)` (tie-breaking, see Priority score).
   Weights are constants at the top.
 - `src/gis/spatial_analysis.py`: `haversine_m`, `detect_hotspots` (DBSCAN haversine on open reports of the last
-  `window_days`; adds `hotspot` 0/1 and `cluster_id`, -1 = none), `hotspot_summary`,
+  `window_days`, `None` = no window, default = config via a sentinel; adds `hotspot` 0/1 and `cluster_id`, -1 = none),
+  `hotspot_summary`,
   R1's method in ONE place: `compute_spatial(df, quartiers, ecoles, hopitaux)` recomputes quartier (containing
   polygon, else nearest) and both distances (UTM 32N, 0.1 m) for every located row, plus `hors_quartier`
   (`OUTSIDE_COLUMN`); `fill_spatial` (fills only EMPTY values, built on `compute_spatial`); `spatial_empty_mask`,
@@ -167,7 +183,7 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   - Hotspot/score written for open reports only; resolved keep their values. Only fields existing in the source are written.
   - Offline mode never writes to ArcGIS (acts as dry-run); references = `data/sample/fake_*`;
     offline photos = `data/sample/photos/<objectid>.jpg|png`.
-- `src/gis/tour.py` (no ArcGIS): intervention tour = top `tour_size` (10) scores among `tour_statuts`
+- `src/gis/tour.py` (no ArcGIS): intervention tour = top `tour_size` (10) by `sort_by_priority` among `tour_statuts`
   (config, default `[NOUVEAU]`: EN_COURS is already assigned to an agent). Order: nearest neighbour from the depot
   + 2-opt, closed loop, straight-line (haversine) distances, no road network. `ordre_tournee` = 1..n on the stops and
   CLEARED on every other row; written only if the field exists in the layer (optional field).

@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.config import CONFIG, COLUMNS, FIELDS
+from src.config import CONFIG, COLUMNS, CREATION_DATE, FIELDS
 from src.gis.spatial_analysis import (
     HOTSPOTS_FILE,
     OUTSIDE_COLUMN,
@@ -95,6 +95,40 @@ def test_resolved_points_inside_a_hotspot_get_0():
 def test_old_points_outside_window_are_ignored():
     out = detect_hotspots(make_reports(close_points(10), [STATUS["new"]] * 10, days=45), **HOTSPOT_PARAMS)
     assert out[FIELDS["hotspot"]].sum() == 0
+
+
+def test_window_none_means_no_time_window():
+    df = make_reports(close_points(10), [STATUS["new"]] * 10, days=400)
+    params = {**HOTSPOT_PARAMS, "window_days": None}
+    assert detect_hotspots(df, **params)[FIELDS["hotspot"]].sum() == 10
+
+
+def test_window_uses_creation_date_when_date_signalement_is_empty():
+    # Dates vides (Survey123) : la fenêtre utilise CreationDate
+    df = make_reports(close_points(10), [STATUS["new"]] * 10)
+    df[FIELDS["date_signalement"]] = pd.NaT
+    df[CREATION_DATE] = [NOW - timedelta(days=2)] * 10
+    assert detect_hotspots(df, **HOTSPOT_PARAMS)[FIELDS["hotspot"]].sum() == 10
+    df[CREATION_DATE] = [NOW - timedelta(days=45)] * 10        # hors de la fenêtre de 30 jours
+    assert detect_hotspots(df, **HOTSPOT_PARAMS)[FIELDS["hotspot"]].sum() == 0
+
+
+def test_config_hotspot_params():
+    # Réglage retenu sur la couche réelle (4 hotspots du rapport de R1)
+    assert CONFIG["hotspot"] == {"eps_m": 300, "min_samples": 8, "window_days": 90}
+
+
+def test_config_window_null_accepted_invalid_rejected(tmp_path):
+    from src.config import CONFIG_PATH, load_config
+    for value in ("null", "-5"):
+        path = tmp_path / f"fields_{value}.yaml"
+        path.write_text(CONFIG_PATH.read_text(encoding="utf-8").replace("window_days: 90", f"window_days: {value}"),
+                        encoding="utf-8")
+        if value == "null":
+            assert load_config(path)["hotspot"]["window_days"] is None
+        else:
+            with pytest.raises(ValueError, match="window_days"):
+                load_config(path)
 
 
 def test_hotspot_summary():

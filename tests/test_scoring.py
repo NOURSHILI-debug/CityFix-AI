@@ -7,13 +7,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.config import CONFIG, FIELDS
+from src.config import COLUMNS, CONFIG, CREATION_DATE, FIELDS
 from src.prioritization.scoring import (
     a_component,
     g_component,
     p_component,
     priority_score,
     score_dataframe,
+    sort_by_priority,
 )
 
 # Instant de référence fixe : tests reproductibles
@@ -151,6 +152,52 @@ def test_score_dataframe_empty_gravity_in_calculation_only(caplog):
     with caplog.at_level(logging.WARNING):
         assert score_dataframe(df, NOW)[FIELDS["score_priorite"]].iloc[0] == 73.2
     assert "Gravité invalide" in caplog.text
+
+
+def test_age_uses_creation_date_when_date_signalement_empty(caplog):
+    df = make_reports()
+    df[FIELDS["date_signalement"]] = [pd.NaT, NOW, days_ago(45), days_ago(45)]
+    df[CREATION_DATE] = [days_ago(45), days_ago(1), days_ago(1), days_ago(1)]
+    df[COLUMNS["objectid"]] = [11, 12, 13, 14]
+
+    with caplog.at_level(logging.INFO):
+        scored = score_dataframe(df, NOW)
+
+    # Ligne 0 : date vide -> CreationDate (45 jours, A = 1) -> 100 ; sans secours, A = 0 -> 85
+    assert scored[FIELDS["score_priorite"]].iloc[0] == 100.0
+    assert "CreationDate" in caplog.text and "objectid 11" in caplog.text
+    # date_signalement n'est jamais écrite
+    assert pd.isna(scored[FIELDS["date_signalement"]].iloc[0])
+    # Ligne 1 : date_signalement présente -> utilisée (CreationDate ignorée)
+    assert scored[FIELDS["score_priorite"]].iloc[1] == 13.2
+
+
+def test_age_zero_when_both_dates_empty(caplog):
+    df = make_reports().iloc[[0]].copy()
+    df[FIELDS["date_signalement"]] = pd.NaT
+    df[CREATION_DATE] = pd.NaT
+    with caplog.at_level(logging.WARNING):
+        assert score_dataframe(df, NOW)[FIELDS["score_priorite"]].iloc[0] == 85.0   # A = 0
+    assert "Date de signalement vide" in caplog.text
+
+
+# ---------- Égalités de score ----------
+
+def test_sort_by_priority_breaks_ties_by_gravity_then_oldest():
+    oid = COLUMNS["objectid"]
+    df = pd.DataFrame({
+        oid:                        [1,           2,           3,           4,           5,           6],
+        FIELDS["score_priorite"]:   [80.0,        80.0,        80.0,        80.0,        90.0,        80.0],
+        FIELDS["gravite"]:          pd.array([1,  3,           2,           2,           1,           None], dtype="Int64"),
+        FIELDS["date_signalement"]: [days_ago(5), days_ago(1), days_ago(2), pd.NaT,      days_ago(1), days_ago(9)],
+        CREATION_DATE:              [days_ago(5), days_ago(1), days_ago(2), days_ago(8), days_ago(1), days_ago(9)],
+    })
+    order = sort_by_priority(df, empty_gravity=2)[oid].tolist()
+    # 5 : meilleur score ; puis à 80 : gravité 3 (2), gravité 2 du plus ancien au plus récent
+    # (6 : gravité vide comptée 2, 9 jours ; 4 : date vide -> CreationDate 8 jours ; 3 : 2 jours), puis gravité 1
+    assert order == [5, 2, 6, 4, 3, 1]
+    # Sans empty_gravity, la gravité vide passe en dernier parmi les égalités
+    assert sort_by_priority(df)[oid].tolist() == [5, 2, 4, 3, 1, 6]
 
 
 def test_score_dataframe_uses_gravite_field():

@@ -70,6 +70,20 @@ def test_select_with_custom_statuts():
     assert selected[OID].iloc[0] == 20
 
 
+def test_select_breaks_score_ties_by_gravity_then_oldest():
+    # 12 signalements à 80 pour 10 places : la gravité puis l'ancienneté départagent
+    now = pd.Timestamp("2026-12-10", tz="UTC")
+    rows = [(i, STATUS["new"], 80.0, 100 * i, 0) for i in range(1, 13)]
+    df = make_reports(rows)
+    df[FIELDS["gravite"]] = pd.array([1, 1, 3, 2, 2, 1, 3, 2, 1, 2, None, 1], dtype="Int64")
+    df[FIELDS["date_signalement"]] = [now - pd.Timedelta(days=d) for d in (1, 9, 2, 5, 8, 3, 4, 7, 6, 1, 3, 2)]
+
+    selected = tour.select_tour(df)[OID].tolist()
+    # Gravité 3 : 7 (4 j) avant 3 (2 j) ; gravité 2 (vide = 2, comme dans le score) : 5 (8 j), 8 (7 j),
+    # 4 (5 j), 11 (3 j), 10 (1 j) ; gravité 1 : 2 (9 j), 9 (6 j), 6 (3 j) ; 12 et 1 restent dehors
+    assert selected == [7, 3, 5, 8, 4, 11, 10, 2, 9, 6]
+
+
 # ---------- Ordre de passage ----------
 
 def test_order_stops_on_a_line_nearest_first():

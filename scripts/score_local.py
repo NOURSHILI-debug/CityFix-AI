@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT_DIR))
 from src.config import CONFIG, COLUMNS, FIELDS  # noqa: E402
 from src.data.preprocessing import load_reports_local, open_mask  # noqa: E402
 from src.gis.spatial_analysis import detect_hotspots, hotspot_summary  # noqa: E402
-from src.prioritization.scoring import score_dataframe  # noqa: E402
+from src.prioritization.scoring import score_dataframe, sort_by_priority  # noqa: E402
 
 INPUT_PATH = ROOT_DIR / "data" / "sample" / "fake_reports.csv"
 OUTPUT_PATH = ROOT_DIR / "data" / "processed" / "scored.csv"
@@ -48,8 +48,8 @@ def main():
     hotspot = CONFIG["hotspot"]
     df = detect_hotspots(df, now=now)
     df = score_dataframe(df, now=now)
-    print(f"Hotspots : eps = {hotspot['eps_m']} m, min_samples = {hotspot['min_samples']}, "
-          f"fenêtre = {hotspot['window_days']} jours")
+    window = "aucune" if hotspot["window_days"] is None else f"{hotspot['window_days']} jours"
+    print(f"Hotspots : eps = {hotspot['eps_m']} m, min_samples = {hotspot['min_samples']}, fenêtre = {window}")
     print(f"Signalements en hotspot : {df[hotspot_col].sum()}")
 
     # Distribution des scores (signalements ouverts)
@@ -63,12 +63,11 @@ def main():
     # Top 10 des signalements ouverts
     age_days = (now - df[FIELDS["date_signalement"]]).dt.total_seconds() / 86400
     dist_min = df[[FIELDS["dist_ecole_m"], FIELDS["dist_hopital_m"]]].min(axis=1)
-    top = (
-        df.assign(age_jours=age_days.round(1), dist_min_m=dist_min)
-        .loc[is_open]
-        .sort_values(score_col, ascending=False)
-        .head(10)
-    )
+    # Égalité de score : gravité décroissante, puis signalement le plus ancien
+    top = sort_by_priority(
+        df.assign(age_jours=age_days.round(1), dist_min_m=dist_min).loc[is_open],
+        empty_gravity=CONFIG["gravite_fallback"],
+    ).head(10)
     columns = [COLUMNS["objectid"], FIELDS["categorie"], FIELDS["gravite"], FIELDS["statut"],
                FIELDS["quartier"], "dist_min_m", hotspot_col, "age_jours", score_col]
     print("\n=== Top 10 des priorités ===")
