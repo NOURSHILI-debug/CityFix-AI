@@ -41,7 +41,7 @@ STOPS_SCORE = [
     (70, [255, 128, 0, 230]),
     (85, [215, 25, 28, 240]),
 ]
-# Taille selon la gravité citoyenne 1 / 3
+# Taille selon la gravité 1 / 3 (citoyen, ou estimée par l'IA quand elle était vide)
 TAILLE_GRAVITE = {1: 7, 3: 17}
 
 # Libellés français des catégories (domaine de la couche)
@@ -67,7 +67,7 @@ def symbole_point(couleur, taille, contour=(255, 255, 255, 255)):
 
 
 def expression_gravite():
-    """Arcade : gravité citoyenne, ou 1 si elle est vide (sinon le point n'est pas dessiné)."""
+    """Arcade : gravité (citoyen ou IA), ou 1 si elle est vide (sinon le point n'est pas dessiné)."""
     g = FIELDS["gravite"]
     return f"IIf(IsEmpty($feature.{g}), 1, $feature.{g})"
 
@@ -108,7 +108,7 @@ def popup_signalements(titre, champs_couche=None):
         ("categorie", "Catégorie (citoyen)"),
         ("categorie_ia", "Catégorie (IA)"),
         ("confiance_ia", "Confiance IA"),
-        ("gravite", "Gravité (citoyen)"),
+        ("gravite", "Gravité"),
         ("score_priorite", "Score de priorité"),
         ("statut", "Statut"),
         ("quartier", "Quartier"),
