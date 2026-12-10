@@ -26,8 +26,8 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   `ecoles`, `hopitaux` (points, with a 3 km margin around the zone). Found by `item_id`
   (`reference_layers` in fields.yaml), exact title as fallback.
 - Each reference layer has a `name_field` (string, or list of candidates: first existing one wins, exact case
-  first). `quartiers` has **no `nom` field**: candidates `name, nom, NAME, Nom, name_fr, quartier` until the real
-  one is confirmed with `check_arcgis.py`. In DataFrames the name is always the `reference_name_column` (`nom`).
+  first). `quartiers` has **no `nom` field**: its name field is `quartier` (confirmed with `check_arcgis.py`;
+  `nom_ar` is the Arabic name). In DataFrames the name is always the `reference_name_column` (`nom`).
 
 ## Fields of `signalements_cityfix`
 | Field | Type | Owner / notes |

@@ -26,9 +26,9 @@ reference_layers:
   quartiers:                   # 15 polygones
     item_id: 603092ea59bd4b5db98f1f15743bfb98
     title: quartiers
-    # Pas de champ "nom" dans cette couche : check_arcgis.py affiche ses champs
-    # et le champ retenu. Mettre ici le bon nom une fois confirmé.
-    name_field: [name, nom, NAME, Nom, name_fr, quartier]
+    # Pas de champ "nom" dans cette couche : le nom est dans "quartier"
+    # (confirmé par check_arcgis.py ; "nom_ar" = nom en arabe)
+    name_field: quartier
   ecoles:                      # points, marge de 3 km autour de la zone
     item_id: 9add7330222c41d080e64e3001996c99
     title: ecoles
