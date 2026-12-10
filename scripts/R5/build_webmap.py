@@ -66,6 +66,12 @@ def symbole_point(couleur, taille, contour=(255, 255, 255, 255)):
     }
 
 
+def expression_gravite():
+    """Arcade : gravité citoyenne, ou 1 si elle est vide (sinon le point n'est pas dessiné)."""
+    g = FIELDS["gravite"]
+    return f"IIf(IsEmpty($feature.{g}), 1, $feature.{g})"
+
+
 def renderer_signalements():
     """Renderer des signalements ouverts : couleur = score_priorite, taille = gravite."""
     return {
@@ -80,8 +86,11 @@ def renderer_signalements():
                 "stops": [{"value": v, "color": c, "label": str(v)} for v, c in STOPS_SCORE],
             },
             {
+                # Expression plutôt que champ : une gravité VIDE (formulaire citoyen sans gravité)
+                # ferait disparaître le point ; on la dessine comme une gravité 1.
                 "type": "sizeInfo",
-                "field": FIELDS["gravite"],
+                "valueExpression": expression_gravite(),
+                "valueExpressionTitle": "Gravité (1 à 3)",
                 "legendOptions": {"title": "Gravité (1 à 3)"},
                 "minDataValue": 1, "maxDataValue": 3,
                 "minSize": TAILLE_GRAVITE[1], "maxSize": TAILLE_GRAVITE[3],

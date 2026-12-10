@@ -25,7 +25,10 @@ def test_couleur_par_score_et_taille_par_gravite():
     renderer = build_webmap.renderer_signalements()
     variables = {v["type"]: v for v in renderer["visualVariables"]}
     assert variables["colorInfo"]["field"] == FIELDS["score_priorite"]
-    assert variables["sizeInfo"]["field"] == FIELDS["gravite"]
+    # taille par expression : une gravité vide est dessinée comme 1 (sinon le point disparaît)
+    assert "field" not in variables["sizeInfo"]
+    assert f"$feature.{FIELDS['gravite']}" in variables["sizeInfo"]["valueExpression"]
+    assert "IsEmpty" in variables["sizeInfo"]["valueExpression"]
     valeurs = [stop["value"] for stop in variables["colorInfo"]["stops"]]
     assert valeurs == sorted(valeurs)
 
