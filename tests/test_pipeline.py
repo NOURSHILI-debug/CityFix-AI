@@ -104,11 +104,13 @@ def test_pipeline_writes_hotspots_geojson(tmp_path):
 
 # ---------- Étape IA avec classify simulé ----------
 
-def write_sample(tmp_path, confiance=None, gravite=None):
-    """Copie des données fictives : confiances et gravités imposées par objectid (None = vide)."""
+def write_sample(tmp_path, confiance=None, gravite=None, statut=None, categorie_ia=None):
+    """Copie des données fictives avec des valeurs imposées par objectid (gravité None = vide)."""
     df = pd.read_csv(SAMPLE)
-    for objectid, value in (confiance or {}).items():
-        df.loc[df[OID] == objectid, CONF] = value
+    df[CAT] = df[CAT].astype(object)
+    for column, values in ((CONF, confiance), (FIELDS["statut"], statut), (CAT, categorie_ia)):
+        for objectid, value in (values or {}).items():
+            df.loc[df[OID] == objectid, column] = value
     df[GRAV] = df[GRAV].astype(float)   # accepte les valeurs vides
     for objectid, value in (gravite or {}).items():
         df.loc[df[OID] == objectid, GRAV] = np.nan if value is None else value
@@ -250,10 +252,90 @@ def test_ai_skipped_when_weights_missing(tmp_path, monkeypatch, caplog):
     assert output["ai"]["skipped"] and output["ai"]["processed"] == 0
     assert "classify" not in sys.modules
     assert output["reports"][CAT].isna().all()
-    # Pas de modèle : gravité de secours, confiance vide (la gravité ne vient pas de l'IA)
+    # Photo pas analysée : gravité laissée vide, en attente de l'IA (rien de définitif écrit)
+    assert pd.isna(row(output["reports"], 1)[GRAV])
+    assert output["gravity_pending"] == [1] and output["gravity_filled"] == []
+
+
+# ---------- Gravité de secours : seulement quand elle est définitive ----------
+
+STATUS_NEW = CONFIG["status"]["new"]
+DIST_E, DIST_H = FIELDS["dist_ecole_m"], FIELDS["dist_hopital_m"]
+SCORE, HOTSPOT, DATE = FIELDS["score_priorite"], FIELDS["hotspot"], FIELDS["date_signalement"]
+
+
+def test_gravity_no_photo_fallback_written(tmp_path):
+    path = write_sample(tmp_path, gravite={5: None})
+    output = run_offline(tmp_path, path=path)           # aucune photo jointe
+
+    assert row(output["reports"], 5)[GRAV] == FALLBACK
+    updates = {u[OID]: u for u in output["updates"]}
+    assert updates[5][GRAV] == FALLBACK                 # écrite : elle est définitive
+    assert [(r[OID], r["source"]) for r in output["gravity_filled"]] == [(5, "fallback")]
+    assert output["gravity_pending"] == []
+
+
+def test_gravity_photo_without_detection_fallback_written(tmp_path):
+    path = write_sample(tmp_path, gravite={2: None})
+    make_photos(tmp_path, [2])                          # le faux classify ne détecte rien pour 2
+    output = run_offline(tmp_path, path=path, classify_fn=fake_classify_factory([]))
+
+    r2 = row(output["reports"], 2)
+    assert pd.isna(r2[CAT]) and r2[CONF] == 0.0 and r2[GRAV] == FALLBACK
+    updates = {u[OID]: u for u in output["updates"]}
+    assert updates[2][GRAV] == FALLBACK and updates[2][CONF] == 0.0
+    assert [(r[OID], r["source"]) for r in output["gravity_filled"]] == [(2, "fallback")]
+    assert output["gravity_pending"] == []
+
+
+def failing_classify(photo_path):
+    raise OSError("téléchargement ou analyse impossible")
+
+
+@pytest.mark.parametrize("case, pending", [("poids absents", [1, 2]), ("--limit", [2]), ("erreur", [1, 2])])
+def test_gravity_photo_not_analysed_stays_empty(tmp_path, monkeypatch, caplog, case, pending):
+    from src.prioritization.scoring import priority_score
+    path = write_sample(tmp_path, gravite={1: None, 2: None}, statut={2: STATUS_NEW})
+    make_photos(tmp_path, [1, 2])
+    kwargs = {"now": NOW}
+    if case == "poids absents":
+        monkeypatch.setattr(classification, "MODEL_PATH", tmp_path / "absent.pt")
+    elif case == "--limit":
+        kwargs.update(classify_fn=fake_classify_factory([]), limit=1)   # 1 analysée, 2 pas encore
+    else:
+        kwargs.update(classify_fn=failing_classify)
+
+    with caplog.at_level(logging.INFO):
+        output = run_offline(tmp_path, path=path, **kwargs)
+    df = output["reports"]
+
+    # Photo 2 pas analysée : gravite reste vide, jamais écrite, pas dans le journal
+    r2 = row(df, 2)
+    assert pd.isna(r2[GRAV])
+    assert output["gravity_pending"] == pending
+    assert all(GRAV not in u for u in output["updates"] if u[OID] in pending)
+    assert not set(pending) & {r[OID] for r in output["gravity_filled"]}
+
+    # Score calculé avec la gravité de secours (dans le calcul seulement)
+    with_fallback = priority_score(FALLBACK, r2[DIST_E], r2[DIST_H], r2[HOTSPOT], r2[DATE], NOW)
+    assert r2[SCORE] == with_fallback
+    assert with_fallback != priority_score(1, r2[DIST_E], r2[DIST_H], r2[HOTSPOT], r2[DATE], NOW)
+    assert f"Gravité en attente de l'IA : {len(pending)} signalement(s)" in caplog.text
+
+
+def test_photo_classified_earlier_without_gravite_is_reanalysed(tmp_path):
+    # 1 : classée lors d'un passage précédent mais gravité vide -> nouvelle analyse pour la gravité
+    # 2 : classée ET gravité remplie (cas des points [SIM]) -> pas reprise
+    path = write_sample(tmp_path, gravite={1: None, 2: 2}, confiance={1: 0.5, 2: 0.6},
+                        categorie_ia={1: "WASTE", 2: "WASTE"})
+    make_photos(tmp_path, [1, 2])
+    calls = []
+    output = run_offline(tmp_path, path=path, classify_fn=fake_classify_factory(calls))
+
+    assert [c.replace("\\", "/").rsplit("/", 1)[-1] for c in calls] == ["1.jpg"]
     r1 = row(output["reports"], 1)
-    assert r1[GRAV] == FALLBACK and pd.isna(r1[CONF])
-    assert [r["source"] for r in output["gravity_filled"]] == ["fallback"]
+    assert (r1[CAT], r1[CONF], r1[GRAV]) == ("POTHOLE", 0.87, 3)
+    assert [(r[OID], r["source"]) for r in output["gravity_filled"]] == [(1, "ia")]
 
 
 def test_best_detection_ignores_unknown_category():

@@ -3,7 +3,9 @@ Pipeline CityFix-AI (R4), de bout en bout :
 
 1. chargement des signalements (ArcGIS, ou fichier local en mode hors ligne) ;
 2. IA : classification des photos pas encore traitées (classify() de R3) ;
-   gravité : remplie SEULEMENT si elle est vide (gravité IA, sinon gravite_fallback), jamais écrasée ;
+   gravité : remplie SEULEMENT si elle est vide, jamais écrasée : gravité IA, ou gravite_fallback
+   quand elle est définitive (aucune photo, ou photo analysée sans détection). Photo pas encore
+   analysée : gravite reste vide (« en attente de l'IA »), le score utilise gravite_fallback ;
 3. remplissage spatial des quartiers / distances vides (ou rappel du script de R1) ;
 4. hotspots puis score de priorité de tous les signalements ouverts ;
    tournée d'intervention (top N des statuts tour_statuts) ;
@@ -119,22 +121,35 @@ def _display(path):
 # 2. IA (load_classify et pick_best_detection : src/ai/classification.py)
 # -----------------------------------------------------
 
+def _no_detection_mask(df):
+    """Photo déjà analysée sans détection : categorie_ia vide ET confiance_ia = 0."""
+    cat, conf = FIELDS["categorie_ia"], FIELDS["confiance_ia"]
+    if cat not in df.columns or conf not in df.columns:
+        return pd.Series(False, index=df.index)
+    return df[cat].map(is_missing) & (pd.to_numeric(df[conf], errors="coerce") == 0)
+
+
 def run_ai_step(df, photo_ids, get_photo, limit=None, classify_fn=None):
     """
-    Classe les photos des signalements dont categorie_ia ET confiance_ia sont vides
-    (confiance_ia = 0 marque une photo déjà traitée sans détection).
+    Classe les photos :
+    - des signalements dont categorie_ia ET confiance_ia sont vides (jamais analysées) ;
+    - des signalements dont gravite est encore vide alors que la photo a déjà été classée
+      avec une détection (gravité IA perdue) : nouvelle analyse pour obtenir la gravité.
+    confiance_ia = 0 (catégorie vide) marque une photo déjà analysée sans détection : jamais reprise.
     N'écrit que categorie_ia et confiance_ia. La gravité de la meilleure détection est
     gardée dans stats["gravity"] (index -> valeur) pour run_gravity_step.
     """
     stats = {"processed": 0, "empty": 0, "errors": 0, "by_class": {}, "confidences": [],
              "skipped": None, "gravity": {}}
-    oid, cat, conf = COLUMNS["objectid"], FIELDS["categorie_ia"], FIELDS["confiance_ia"]
+    oid, cat, conf, grav = COLUMNS["objectid"], FIELDS["categorie_ia"], FIELDS["confiance_ia"], FIELDS["gravite"]
 
     for col in (cat, conf):
         if col not in df.columns:
             df[col] = np.nan
 
-    todo = df[df[oid].isin(photo_ids) & df[cat].map(is_missing) & df[conf].map(is_missing)]
+    never_analysed = df[cat].map(is_missing) & df[conf].map(is_missing)
+    gravity_needed = (df[grav].isna() & ~_no_detection_mask(df)) if grav in df.columns else False
+    todo = df[df[oid].isin(photo_ids) & (never_analysed | gravity_needed)]
     if todo.empty:
         logger.info("IA : aucune photo à traiter.")
         return df, stats
@@ -185,39 +200,54 @@ def run_ai_step(df, photo_ids, get_photo, limit=None, classify_fn=None):
     return df, stats
 
 
-def run_gravity_step(df, ai_gravity, now):
+def run_gravity_step(df, ai_gravity, photo_ids, now):
     """
     Remplit gravite UNIQUEMENT là où elle est vide ; une valeur existante n'est jamais modifiée.
-    - gravité de la meilleure détection IA de ce passage si elle vaut 1, 2 ou 3 : source « ia » ;
-    - sinon (pas de photo, aucune détection, poids absents, photo non traitée) :
-      gravite_fallback de fields.yaml, source « fallback ».
-    Retourne (df, filled) : filled = une ligne de traçabilité par gravité remplie.
+    - photo analysée par l'IA dans ce passage, avec détection : gravité de la meilleure
+      détection (source « ia ») ;
+    - valeur de secours gravite_fallback (source « fallback ») seulement quand elle est DÉFINITIVE :
+      aucune photo jointe, ou photo analysée sans détection (categorie_ia vide, confiance_ia 0),
+      ou détection sans gravité exploitable (une nouvelle analyse donnerait la même chose) ;
+    - photo pas encore analysée (poids absents, --limit, échec de téléchargement, toute erreur) :
+      gravite reste VIDE, « en attente de l'IA » ; le score utilise gravite_fallback sans l'écrire.
+    Retourne (df, filled, pending) : filled = une ligne de traçabilité par gravité remplie ;
+    pending = objectid des gravités en attente de l'IA.
     """
     col = FIELDS["gravite"]
     if col not in df.columns:
         logger.warning("Gravité : champ %s absent de la source, non rempli.", col)
-        return df, []
+        return df, [], []
 
     oid, cat, conf = COLUMNS["objectid"], FIELDS["categorie_ia"], FIELDS["confiance_ia"]
+    fallback = CONFIG["gravite_fallback"]
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    filled = []
+    no_detection = _no_detection_mask(df)
+    filled, pending = [], []
     for index in df.index[df[col].isna()]:
-        value = ai_gravity.get(index)
-        if not is_missing(value) and value in (1, 2, 3):
-            value, source = int(value), "ia"
+        objectid = df.at[index, oid]
+        if index in ai_gravity:
+            value = ai_gravity[index]
+            if not is_missing(value) and value in (1, 2, 3):
+                value, source = int(value), "ia"
+            else:
+                value, source = fallback, "fallback"
+        elif no_detection.at[index] or objectid not in photo_ids:
+            value, source = fallback, "fallback"
         else:
-            value, source = CONFIG["gravite_fallback"], "fallback"
+            pending.append(objectid)      # photo pas encore analysée : rien n'est écrit
+            continue
         df.at[index, col] = value
         filled.append({
-            "horodatage_utc": stamp, oid: df.at[index, oid], col: value, "source": source,
+            "horodatage_utc": stamp, oid: objectid, col: value, "source": source,
             conf: df.at[index, conf] if conf in df.columns else None,
             cat: df.at[index, cat] if cat in df.columns else None,
         })
 
     n_ai = sum(1 for row in filled if row["source"] == "ia")
-    logger.info("Gravité : %d gravité(s) vide(s) remplie(s) (ia : %d, fallback : %d).",
-                len(filled), n_ai, len(filled) - n_ai)
-    return df, filled
+    logger.info("Gravité : %d gravité(s) vide(s) remplie(s) (ia : %d, fallback : %d), "
+                "%d en attente de l'IA (laissée(s) vide(s), score calculé avec %d).",
+                len(filled), n_ai, len(filled) - n_ai, len(pending), fallback)
+    return df, filled, pending
 
 
 def _text(value):
@@ -405,9 +435,12 @@ def _summary_text(df, info, ai, updates, write):
     gravity = info["gravity"]
     lines.append(f"Gravité remplie (gravite vide) : {gravity['total']} signalement(s)  |  "
                  f"ia : {gravity['ia']}  |  fallback : {gravity['fallback']} "
-                 f"(valeur {CONFIG['gravite_fallback']})")
+                 f"(valeur {CONFIG['gravite_fallback']}, définitive)")
     if gravity["path"]:
         lines.append(f"     journal : {_display(gravity['path'])}")
+    lines.append(f"Gravité en attente de l'IA : {gravity['pending']} signalement(s) "
+                 f"(photo pas encore analysée : gravite laissée vide, score calculé avec "
+                 f"{CONFIG['gravite_fallback']})")
 
     lines.append(f"Spatial : {info['spatial_filled']} signalement(s) complété(s)")
 
@@ -516,16 +549,17 @@ def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=
     if missing_optional:
         logger.info("Champs optionnels absents de la source, non écrits : %s", ", ".join(missing_optional))
 
-    # 2. IA, puis gravité (seulement là où elle est vide)
+    # 2. IA, puis gravité (seulement là où elle est vide, et seulement si elle est définitive)
     df, ai_stats = run_ai_step(df, photo_ids, get_photo, limit, classify_fn)
-    df, gravity_filled = run_gravity_step(df, ai_stats["gravity"], now)
+    df, gravity_filled, gravity_pending = run_gravity_step(df, ai_stats["gravity"], photo_ids, now)
 
     # 3. Spatial
     df, spatial_filled = run_spatial_step(df, spatial_fill, offline, gis)
 
-    # 4. Hotspots puis score (le score lit les colonnes hotspot et gravite)
+    # 4. Hotspots puis score (le score lit les colonnes hotspot et gravite ;
+    #    gravité en attente de l'IA : gravite_fallback dans le calcul seulement, jamais écrite)
     df = run_hotspot_step(df, now)
-    df = score_dataframe(df, now=now)
+    df = score_dataframe(df, now=now, empty_gravity=CONFIG["gravite_fallback"])
 
     # Export des hotspots (un point par hotspot, fichier écrit même s'il n'y en a aucun)
     hotspots_path, n_hotspots = export_hotspots(df, export_dir)
@@ -575,11 +609,12 @@ def run(offline_path=None, dry_run=False, limit=None, only_sim=False, only_real=
             "filter": "SIM seulement" if only_sim else "réels seulement" if only_real else "tous",
             "hotspots_path": hotspots_path,
             "gravity": {"total": len(gravity_filled), "ia": n_ai, "fallback": len(gravity_filled) - n_ai,
-                        "path": gravity_path},
+                        "pending": len(gravity_pending), "path": gravity_path},
             "tour": {"stops": stops, "length_km": length_km, "paths": (stops_path, route_path),
                      "written": FIELDS["ordre_tournee"] in writable_columns}}
     logger.info(_summary_text(df, info, ai_stats, updates, write))
 
     return {"reports": df, "original": original, "updates": updates, "result": result, "ai": ai_stats,
-            "gravity_filled": gravity_filled, "permission_denied": permission_denied,
+            "gravity_filled": gravity_filled, "gravity_pending": gravity_pending,
+            "permission_denied": permission_denied,
             "tour": stops, "exports": (stops_path, route_path), "hotspots_export": hotspots_path}

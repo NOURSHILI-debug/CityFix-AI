@@ -118,8 +118,10 @@ hotspot:
   window_days: 30
 
 # Gravité (champ unique gravite, 1-3, pas de question dans le formulaire) :
-# si elle est VIDE, le pipeline la remplit avec la gravité IA de la meilleure détection ;
-# si l'IA ne donne rien (pas de photo, aucune détection, poids absents), avec cette valeur.
+# si elle est VIDE, le pipeline la remplit avec la gravité IA de la meilleure détection,
+# ou avec cette valeur quand elle est DÉFINITIVE : aucune photo jointe, ou photo analysée
+# sans détection. Photo pas encore analysée (poids absents, --limit, erreur) : gravite reste
+# vide (« en attente de l'IA ») et le score utilise cette valeur sans l'écrire.
 # Une gravité existante n'est JAMAIS écrasée (les 400 points [SIM] gardent la leur).
 # confiance_ia vide ou 0 => la gravité ne vient pas de l'IA. Le score utilise gravite.
 gravite_fallback: 2

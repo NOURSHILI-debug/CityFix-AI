@@ -102,13 +102,24 @@ def priority_score(gravite, dist_ecole_m, dist_hopital_m, hotspot, date_signalem
     return round(min(max(score, 0.0), 100.0), 1)
 
 
-def score_dataframe(df, now=None):
+def score_dataframe(df, now=None, empty_gravity=None):
     """
     Ajoute la colonne score_priorite au DataFrame (copie), avec la gravité du champ gravite.
 
     Seuls les signalements ouverts (statut <> RESOLU) sont recalculés ;
     les signalements résolus gardent leur valeur existante.
+    empty_gravity : gravité utilisée DANS LE CALCUL quand gravite est vide (le pipeline passe
+    gravite_fallback pour les gravités en attente de l'IA) ; la colonne gravite n'est jamais
+    modifiée. None : une gravité vide est traitée comme 1, avec un avertissement.
     """
+    grav_col = FIELDS["gravite"]
+
+    def gravity(row):
+        value = row.get(grav_col)
+        if empty_gravity is not None and _is_missing(value):
+            return empty_gravity
+        return value
+
     # Même instant de référence pour toutes les lignes
     now = pd.Timestamp.now(tz="UTC") if now is None else to_utc_timestamp(now)
 
@@ -122,7 +133,7 @@ def score_dataframe(df, now=None):
     if mask.any():
         df.loc[mask, col] = df.loc[mask].apply(
             lambda row: priority_score(
-                row.get(FIELDS["gravite"]),
+                gravity(row),
                 row.get(FIELDS["dist_ecole_m"]),
                 row.get(FIELDS["dist_hopital_m"]),
                 row.get(FIELDS["hotspot"]),  # absent -> H = 0 (v0 de la charte)

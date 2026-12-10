@@ -74,9 +74,11 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   `categorie_ia`, `confiance_ia`, `gravite`, `bbox` (plus aliases `class_id`, `categorie`, `confiance`:
   **never write aliases to ArcGIS**). The pipeline must pick one detection per photo.
 - The detection's `gravite` is the **AI** gravity. It goes into `gravite` **only when `gravite` is empty**; an existing
-  value is **never overwritten** (the 400 [SIM] points keep theirs). If `gravite` is empty and the AI gives nothing
-  (no photo, no detection, missing weights), the pipeline writes `gravite_fallback` (2). `confiance_ia` empty or 0
-  then shows the gravity is not from the AI. Every filled gravity is logged (see the pipeline below).
+  value is **never overwritten** (the 400 [SIM] points keep theirs). `gravite_fallback` (2) is written **only when
+  final**: no photo attachment at all, or the photo was analysed and has no detection. A photo NOT YET analysed
+  (missing weights, `--limit`, failed download, any error) keeps `gravite` **EMPTY** ("gravité en attente de l'IA");
+  its score uses `gravite_fallback` in the calculation only (never written). `confiance_ia` empty or 0 shows the
+  gravity is not from the AI. Every filled gravity is logged (see the pipeline below).
   Cette gravité est estimée par l'IA (heuristique sur la taille de la boîte) et n'est pas validée : à préciser dans le rapport.
 - Loads the YOLO model **at import** (slow, needs the weights) and writes an annotated image to
   `results/R3/predictions/` on each call (git-ignored). Raises `FileNotFoundError` if the photo is missing.
@@ -84,8 +86,9 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 
 ## Priority score (charter)
 `score = 100 × (0.40·G + 0.25·P + 0.20·H + 0.15·A)`
-- G = 0.33 / 0.66 / 1.0 for `gravite` 1 / 2 / 3 (the single gravity field); empty or invalid → treated as 1
-  with a warning (the pipeline fills empty values before scoring).
+- G = 0.33 / 0.66 / 1.0 for `gravite` 1 / 2 / 3 (the single gravity field); invalid → treated as 1 with a
+  warning. Empty: the pipeline calls `score_dataframe(..., empty_gravity=gravite_fallback)`, so a gravity still
+  waiting for the AI counts as 2 in the score (never written); without `empty_gravity`, empty → 1 with a warning.
 - P = 1 if min(dist_ecole_m, dist_hopital_m) ≤ 200, 0 if ≥ 1000, linear in between.
 - H = hotspot (0/1). A = min(age_days / 30, 1).
 - Hotspots: DBSCAN, `eps_m: 250`, `min_samples: 8`, `window_days: 30` (config).
@@ -103,7 +106,7 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
 - `src/data/preprocessing.py`: `load_reports_local`, `to_utc_series`, `to_utc_timestamp` (datetime / Timestamp / epoch ms),
   `open_mask(df)` (statut <> RESOLU; an empty statut counts as open).
 - `src/prioritization/scoring.py`: pure functions `g_component`, `p_component`, `a_component`, `priority_score`,
-  `score_dataframe(df, now)` (reads `gravite`; rescores open reports only; resolved keep their value).
+  `score_dataframe(df, now, empty_gravity=None)` (reads `gravite`; rescores open reports only; resolved keep their value).
   Weights are constants at the top.
 - `src/gis/spatial_analysis.py`: `haversine_m`, `detect_hotspots` (DBSCAN haversine on open reports of the last
   `window_days`; adds `hotspot` 0/1 and `cluster_id`, -1 = none), `hotspot_summary`,
@@ -129,11 +132,14 @@ Model weights: `results/R3/weights/best_v2.pt` (git-ignored, **never commit**).
   `--limit N` = max photos sent to the AI, `--only-sim`/`--only-real`, `--item-id`, `--no-spatial-fill`):
   load → AI → gravity → spatial → hotspots → score → preview → send ONLY changed fields → gravity log → summary.
   Logs: console + `logs/pipeline.log`. `data/processed/pipeline_preview.csv` is ALWAYS written (column `champs_modifies`).
-  - AI: reports with an image attachment AND empty `categorie_ia` AND empty `confiance_ia`
-    (no detection → `categorie_ia` None, `confiance_ia` 0, which marks the photo as done). Best = max `confiance_ia`.
+  - AI: reports with an image attachment AND (empty `categorie_ia` AND empty `confiance_ia`, OR empty `gravite` while
+    the photo was classified earlier with a detection: re-analysed to get its gravity). No detection →
+    `categorie_ia` None, `confiance_ia` 0, which marks the photo as done (never re-analysed). Best = max `confiance_ia`.
     `classify` is imported lazily, only if there is a photo; missing weights → warning, step skipped.
-  - Gravity (`run_gravity_step`): every EMPTY `gravite` gets the best detection's gravity of this run (source `ia`),
-    else `gravite_fallback` (source `fallback`). Non-empty values are never touched.
+  - Gravity (`run_gravity_step(df, ai_gravity, photo_ids, now)`), EMPTY `gravite` only: best detection's gravity of
+    this run (source `ia`); `gravite_fallback` (source `fallback`) only when final (no image attachment, or analysed
+    with no detection, or a detection without usable gravity); otherwise left EMPTY and returned as `pending`
+    (`output["gravity_pending"]`, summary line "Gravité en attente de l'IA"). Non-empty values are never touched.
   - Traceability (required by R5), `log_filled_gravity`: one line per filled gravity in `logs/pipeline.log`
     (logger `src.pipeline.gravite`, kept out of the console) and appended to `data/processed/gravite_remplie_log.csv`
     (header once): `horodatage_utc, objectid, gravite, source, confiance_ia, categorie_ia, resultat`

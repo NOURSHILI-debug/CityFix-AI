@@ -11,8 +11,8 @@ python -m venv .venv
 ```
 
 **Poids du modèle IA** : demander `best_v2.pt` à R3 et le placer dans `results\R3\weights\best_v2.pt`
-(fichier jamais commité). Sans lui, l'IA est ignorée et toute gravité vide reçoit la valeur de secours 2, qui ne
-sera **plus jamais remplacée** : placez les poids **avant** le premier lancement réel.
+(fichier jamais commité). Sans lui, l'IA est ignorée : les signalements avec photo gardent une gravité **vide**
+(« en attente de l'IA ») jusqu'à un lancement avec les poids. Rien de définitif n'est écrit pour eux.
 
 **Fichier `.env`** : copier `.env.example` en `.env`, puis compléter :
 
@@ -40,12 +40,15 @@ Options utiles : `--limit N` (au plus N photos analysées), `--only-real` / `--o
 - **Jamais modifiés** : `statut`, `date_resolution`, les champs citoyens, et toute **gravité déjà remplie**
   (les 400 points [SIM] gardent la leur).
 - **Gravité** : un seul champ, `gravite`. S'il est vide, le pipeline le remplit avec la gravité estimée par l'IA,
-  sinon avec 2 (pas de photo, aucune détection, poids absents). `confiance_ia` vide ou 0 indique alors une gravité
-  qui ne vient pas de l'IA. Cette gravité est estimée par l'IA (heuristique sur la taille de la boîte) et n'est
-  pas validée : à préciser dans le rapport.
+  ou avec 2 seulement quand c'est définitif : aucune photo jointe, ou photo analysée sans détection. Une photo
+  **pas encore analysée** (poids absents, `--limit`, téléchargement ou analyse en échec) laisse `gravite` **vide** :
+  le résumé la compte en « gravité en attente de l'IA » et son score est calculé avec 2 (sans l'écrire). Le
+  lancement suivant reprend ces photos. `confiance_ia` vide ou 0 indique une gravité qui ne vient pas de l'IA.
+  Cette gravité est estimée par l'IA (heuristique sur la taille de la boîte) et n'est pas validée : à préciser
+  dans le rapport.
 - **Journal des gravités** (demandé par R5) : chaque gravité remplie est notée dans `logs\pipeline.log` et ajoutée à
   `data\processed\gravite_remplie_log.csv` : objectid, valeur, source (`ia` ou `fallback`), `confiance_ia`,
   `categorie_ia`, heure UTC, et `resultat` (`ecrit`, `non-ecrit`, `dry-run`). Le résumé final donne le nombre
-  par source.
+  par source, et le nombre de gravités en attente de l'IA (non écrites, donc absentes de ce journal).
 - **Droits insuffisants** : si le compte n'a que des droits de consultation, l'écriture s'arrête proprement avec un
   message en français ; rien d'autre n'est tenté et l'aperçu reste disponible.

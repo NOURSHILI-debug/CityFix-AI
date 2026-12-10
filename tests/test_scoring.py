@@ -138,6 +138,21 @@ def test_score_dataframe_without_optional_columns():
     assert scores.iloc[2:].isna().all()
 
 
+def test_score_dataframe_empty_gravity_in_calculation_only(caplog):
+    df = make_reports()
+    df[FIELDS["gravite"]] = pd.array([None, 1, 3, 3], dtype="Int64")
+
+    # Gravité vide comptée 2 dans le calcul : 100 × (0,40 × 0,66 + 0,25 + 0,20 + 0,15) = 86,4
+    scored = score_dataframe(df, NOW, empty_gravity=2)
+    assert scored[FIELDS["score_priorite"]].iloc[0] == 86.4
+    assert pd.isna(scored[FIELDS["gravite"]].iloc[0])          # jamais écrite
+
+    # Sans empty_gravity : traitée comme 1, avec un avertissement
+    with caplog.at_level(logging.WARNING):
+        assert score_dataframe(df, NOW)[FIELDS["score_priorite"]].iloc[0] == 73.2
+    assert "Gravité invalide" in caplog.text
+
+
 def test_score_dataframe_uses_gravite_field():
     # Même signalement, seule la gravité change : G = 0,33 -> 1 (écart 100 × 0,40 × 0,67 = 26,8)
     df = make_reports()
