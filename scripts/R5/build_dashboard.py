@@ -469,14 +469,14 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="n'envoie rien, écrit le JSON en local")
     args = parser.parse_args()
 
-    from src.gis.arcgis_client import connect
+    from src.gis.arcgis_client import connect, first_layer
 
     gis = connect()
     carte = trouver_element(gis, TITRE_CARTE, "Web Map")
     if carte is None:
         raise SystemExit(f"Web Map « {TITRE_CARTE} » introuvable : lancer d'abord scripts/R5/build_webmap.py.")
     couche_item = gis.content.get(CONFIG["arcgis"]["item_id"])
-    couche = couche_item.layers[0]
+    couche = first_layer(couche_item)
     oid = couche.properties.objectIdField
     champs = {c["name"] for c in couche.properties.fields}
     manquants = [FIELDS[k] for k in ("score_priorite", "quartier", "categorie", "statut", "gravite",

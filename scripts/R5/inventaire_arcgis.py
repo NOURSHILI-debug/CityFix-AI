@@ -17,7 +17,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.config import CONFIG, FIELDS  # noqa: E402
-from src.gis.arcgis_client import connect, find_item_by_title, get_layer  # noqa: E402
+from src.gis.arcgis_client import (  # noqa: E402
+    connect, find_item_by_title, first_layer, get_layer, get_reference_item,
+)
 
 TYPES_VISU = ["Web Map", "Dashboard", "Web Mapping Application", "Web Experience", "Form"]
 
@@ -72,14 +74,16 @@ def main():
             print(f"    domaine {champ['name']} : {valeurs}")
 
     print("\n== Vue publique et couches de référence ==")
-    titres = [CONFIG["arcgis"]["public_view_title"]] + list(CONFIG["reference_layers"].values())
-    for titre in titres:
+    # Vue publique (par titre) puis couches de référence (par item_id puis titre, format de fields.yaml)
+    recherches = [(CONFIG["arcgis"]["public_view_title"], lambda: find_item_by_title(gis, CONFIG["arcgis"]["public_view_title"]))]
+    recherches += [(cle, lambda cle=cle: get_reference_item(gis, cle)) for cle in CONFIG["reference_layers"]]
+    for nom, chercher in recherches:
         try:
-            item = find_item_by_title(gis, titre)
-            print(f"  item « {titre} » id={item.id} propriétaire={item.owner}")
-            decrire_couche(titre, item.layers[0])
-        except LookupError as erreur:
-            print(f"  « {titre} » : {erreur}")
+            item = chercher()
+            print(f"  item « {nom} » id={item.id} propriétaire={item.owner}")
+            decrire_couche(nom, first_layer(item))
+        except Exception as erreur:
+            print(f"  « {nom} » : {erreur}")
 
 
 if __name__ == "__main__":
